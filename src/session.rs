@@ -27,7 +27,7 @@ use windows::{
             WindowsAndMessaging::{
                 AdjustWindowRect, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 GetClientRect, GetCursorPos, GetSystemMetrics, GetWindowRect, KillTimer,
-                LoadCursorW, MoveWindow, RegisterClassW, SendMessageW, SetCursor,
+                LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SendMessageW, SetCursor,
                 SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
                 ShowWindow, SystemParametersInfoW, UnhookWindowsHookEx, UpdateLayeredWindow,
                 CS_HREDRAW, CS_VREDRAW, EC_LEFTMARGIN, EC_RIGHTMARGIN,
@@ -81,6 +81,10 @@ const TOAST_TIMER_ID: usize = 42;
 const TOAST_DURATION_MS: u32 = 3500;
 const FREEZE_DEBOUNCE_TIMER_ID: usize = 43;
 const FREEZE_DEBOUNCE_MS: u32 = 500;
+
+// Private pill message: the color picker saved a color with a left click and
+// wants the whole session torn down (WM_APP + 1).
+const WM_APP_CLOSE_SESSION: u32 = 0x8001;
 
 const MA_NOACTIVATE: isize = 3;
 
@@ -1165,6 +1169,15 @@ unsafe extern "system" fn color_mouse_hook(code: i32, wparam: WPARAM, lparam: LP
                 if let Some(rgb) = sample_color_at(pt) {
                     copy_hex_color(rgb);
                 }
+                // Saving a color is a one-shot action: queue the session
+                // teardown on the pill window so it runs on the message loop,
+                // not from inside the low-level hook callback.
+                let _ = PostMessageW(
+                    Some(pill_hwnd),
+                    WM_APP_CLOSE_SESSION,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
                 // Swallow the click so it does not activate the app below.
                 LRESULT(1)
             }
@@ -2508,6 +2521,12 @@ unsafe extern "system" fn pill_wnd_proc(
                         );
                     }
                 }
+                LRESULT(0)
+            }
+            WM_APP_CLOSE_SESSION => {
+                // The color picker saved a color with a left click: end the
+                // session, exactly like the pill's Exit slot.
+                commit_and_close(None);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
