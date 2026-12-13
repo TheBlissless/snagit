@@ -2,7 +2,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D6)](https://github.com/TheBlissless/snagit)
 [![Language](https://img.shields.io/badge/language-Rust-dea584)](https://github.com/TheBlissless/snagit)
-[![Version](https://img.shields.io/badge/version-0.1.0-blue)](https://github.com/TheBlissless/snagit)
+[![Version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/TheBlissless/snagit)
 
 A lightweight, single-executable screen capture tool for Windows, written in Rust on top of raw Win32/GDI — no GUI framework, no Electron, no runtime dependencies.
 
@@ -16,11 +16,12 @@ Press the hotkey (default **Ctrl+Alt+S**): your displays *freeze* into a still f
   - **Freehand** — draw any shape; the area inside your stroke is cropped.
   - **One Display** — hover a monitor (it highlights), click to capture it.
   - **All Displays** — one click captures the entire multi-monitor desktop.
-  - **Color picker** — pick a pixel, get `#RRGGBB` on your clipboard.
+  - **Color picker** — pick a pixel, get `#RRGGBB` on your clipboard; the toast shows a swatch of the picked color and the session ends.
   - **Copy Text** — drag a box around text; Windows OCR runs and the result opens in an editable text panel.
 - **Save + copy in one action** — every screenshot lands in your Windows *Screenshots* folder and on the clipboard simultaneously. A toast with a thumbnail confirms it; click the toast to open the file.
 - **Multi-monitor aware** — enumerates the full virtual desktop (positions and sizes of every monitor) and is per-monitor DPI aware, so captures come out at native resolution.
 - **Live/frozen color picking** — in Color mode the pill shrinks to *Back / Freeze / Exit*. Unfreeze samples the live desktop; re-freeze recaptures a fresh frame. The toggle is debounced (500 ms) so rapid clicking can't corrupt the session state.
+- **Icon toolbar** — the floating pill's mode buttons are dedicated `.ico` glyphs from `assets\` (square, freehand, single display, multi display, color picker, OCR, close), loaded at 28×28 with short text fallback when the assets folder is missing.
 - **Zero dependencies at runtime** — one static `snagit.exe`; all UI (layered windows, anti-aliased rounded corners, the toolbar) is drawn pixel-by-pixel in Rust.
 
 ## Capture modes
@@ -31,7 +32,7 @@ Press the hotkey (default **Ctrl+Alt+S**): your displays *freeze* into a still f
 | Freehand | Draw around an area | PNG cropped to your stroke |
 | One Display | Hover a monitor, click | PNG of that monitor |
 | All Displays | Click anywhere | PNG of the whole virtual desktop |
-| Color | Hover, then click a pixel | `#RRGGBB` (plus RGB values) on the clipboard |
+| Color | Hover, then click a pixel | `#RRGGBB` (plus RGB values) on the clipboard, with a color swatch on the toast |
 | Copy Text | Drag a box around text | OCR text in an editable panel, ready to copy |
 
 ## Keyboard & mouse reference
@@ -86,7 +87,7 @@ To produce the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.p
 2. Every display is captured via GDI into one virtual-desktop bitmap; a dimmed copy becomes a topmost overlay, freezing the screen visually.
 3. The floating pill (a `WS_EX_LAYERED` window) offers the modes; each mode reads its selection from the frozen pixels — no re-capture needed while you choose.
 4. On commit, the cropped image is saved as a timestamped PNG to the Screenshots known folder (created if missing), placed on the clipboard as a DIB, and confirmed by a bottom-right toast with a preview thumbnail.
-5. In Color mode a low-level mouse hook tracks the cursor: a hint window follows it showing the hex code, and the next click copies the color.
+5. In Color mode a low-level mouse hook tracks the cursor: a hint window follows it showing the hex code, and the next click copies the color, shows it as a swatch on the toast, and ends the session.
 
 ## Project structure
 
@@ -97,5 +98,5 @@ To produce the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.p
 | `src/capture.rs` | GDI screen capture, monitor enumeration, clipboard (image / text), Screenshots folder, pixel sampling |
 | `src/ocr.rs` | Windows.Media.Ocr wrapper: image in, recognized text out |
 | `src/systray.rs` | Tray icon and menu, hotkey configuration, run-on-startup (registry) |
-| `assets/` | Application icon (compiled into the exe via `embed-resource`) |
+| `assets/` | App icon plus the per-button toolbar `.ico` glyphs (square, freehand, singledisplay, multidisplay, colorpicker, ocr, x) loaded by the pill at runtime |
 | `installer/` | Inno Setup script for the setup exe |

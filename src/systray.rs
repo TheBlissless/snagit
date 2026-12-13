@@ -312,7 +312,10 @@ pub fn set_run_on_startup(enabled: bool) {
     }
 }
 
-fn candidate_asset_paths(rel: &str) -> Vec<PathBuf> {
+/// Filesystem locations to probe for an asset, relative to the working
+/// directory and the executable (plus two parent levels), mirroring how the
+/// portable zip and installer lay out `assets\`.
+pub(crate) fn candidate_asset_paths(rel: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
         paths.push(cwd.join(rel));

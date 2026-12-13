@@ -25,12 +25,13 @@ use windows::{
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus},
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                AdjustWindowRect, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-                GetClientRect, GetCursorPos, GetSystemMetrics, GetWindowRect, KillTimer,
-                LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SendMessageW, SetCursor,
-                SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
-                ShowWindow, SystemParametersInfoW, UnhookWindowsHookEx, UpdateLayeredWindow,
-                CS_HREDRAW, CS_VREDRAW, EC_LEFTMARGIN, EC_RIGHTMARGIN,
+                AdjustWindowRect, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyIcon,
+                DestroyWindow, DrawIconEx, GetClientRect, GetCursorPos, GetSystemMetrics,
+                GetWindowRect, HICON, KillTimer, LoadCursorW, LoadImageW, MoveWindow, PostMessageW,
+                RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+                SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
+                UnhookWindowsHookEx, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW,
+                DI_NORMAL, EC_LEFTMARGIN, EC_RIGHTMARGIN, IMAGE_ICON, LR_LOADFROMFILE,
                 ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN, HHOOK, HWND_TOPMOST,
                 IDC_ARROW, IDC_HAND, MSLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
                 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -53,9 +54,10 @@ use crate::{
         FrozenCapture,
     },
     ocr::recognize_text,
+    systray::candidate_asset_paths,
 };
 
-const PILL_WIDTH: i32 = 770;
+const PILL_WIDTH: i32 = 448;
 const PILL_HEIGHT: i32 = 44;
 const PILL_RADIUS: f64 = 8.0;
 const BTN_RADIUS: f64 = 5.0;
@@ -63,6 +65,32 @@ const PILL_BTN_COUNT: i32 = 7;
 
 const COMPACT_PILL_WIDTH: i32 = 330;
 const COMPACT_PILL_BTN_COUNT: i32 = 3;
+
+/// Drawn size of the pill button icons (32x32 sources are downscaled to this).
+const PILL_ICON_SIZE: i32 = 28;
+const PILL_ICON_SIZE_LARGE: i32 = 32;
+
+/// Slots that draw bigger than the default (Freehand, OneDisplay, CopyText/OCR).
+const LARGE_ICON_SLOTS: [i32; 3] = [1, 2, 5];
+
+fn pill_icon_size_for_slot(slot: i32) -> i32 {
+    if LARGE_ICON_SLOTS.contains(&slot) {
+        PILL_ICON_SIZE_LARGE
+    } else {
+        PILL_ICON_SIZE
+    }
+}
+
+/// Per-slot glyph names in `assets\`, one per full-pill button in order.
+const PILL_ICON_FILES: [&str; PILL_BTN_COUNT as usize] = [
+    "square.ico",
+    "freehand.ico",
+    "singledisplay.ico",
+    "multidisplay.ico",
+    "colorpicker.ico",
+    "ocr.ico",
+    "x.ico",
+];
 
 const HINT_WIDTH: i32 = 198;
 const HINT_HEIGHT: i32 = 70;
@@ -99,17 +127,6 @@ enum CaptureMode {
 }
 
 impl CaptureMode {
-    fn label(self) -> &'static str {
-        match self {
-            CaptureMode::Rectangle => "Rectangle",
-            CaptureMode::Freehand => "Freehand",
-            CaptureMode::OneDisplay => "1 Display",
-            CaptureMode::AllDisplays => "All Displays",
-            CaptureMode::ColorPicker => "Color",
-            CaptureMode::CopyText => "Copy Text",
-        }
-    }
-
     fn slot(self) -> i32 {
         match self {
             CaptureMode::Rectangle => 0,
@@ -167,6 +184,8 @@ struct ToastState {
     subtitle: String,
     file_path: Option<PathBuf>,
     preview: Option<ToastPreview>,
+    /// Picked color shown as a filled swatch in the toast (Color mode).
+    color_swatch: Option<(u8, u8, u8)>,
 }
 
 thread_local! {
@@ -650,7 +669,12 @@ pub fn close_toast() {
 }
 
 pub fn show_info_toast(title: &str, subtitle: &str) {
-    show_bottom_right_toast(title, subtitle, None, None);
+    show_bottom_right_toast(title, subtitle, None, None, None);
+}
+
+/// Shows the small info toast with a color swatch next to the text.
+fn show_color_toast(title: &str, subtitle: &str, rgb: (u8, u8, u8)) {
+    show_bottom_right_toast(title, subtitle, None, None, Some(rgb));
 }
 
 unsafe fn render_and_present_toast(hwnd: HWND, state: &ToastState) {
@@ -709,6 +733,29 @@ unsafe fn render_and_present_toast(hwnd: HWND, state: &ToastState) {
                     buf[d_idx + 3] = 255;
                 }
             }
+        }
+
+        // Picked-color swatch on the small toast layout: a filled rounded
+        // square at the right edge, vertically centered.
+        if let Some((r, g, b)) = state.color_swatch {
+            const SWATCH_SIZE: i32 = 28;
+            let swatch_left = TOAST_WIDTH - SWATCH_SIZE - 16;
+            let swatch_top = (toast_h - SWATCH_SIZE) / 2;
+            draw_aa_rounded_rect(
+                &mut buf,
+                TOAST_WIDTH,
+                toast_h,
+                RECT {
+                    left: swatch_left,
+                    top: swatch_top,
+                    right: swatch_left + SWATCH_SIZE,
+                    bottom: swatch_top + SWATCH_SIZE,
+                },
+                6.0,
+                (r, g, b, 255),
+                Some((255, 255, 255, 220)),
+                1.0,
+            );
         }
 
         let screen_dc = GetDC(None);
@@ -818,6 +865,7 @@ fn show_bottom_right_toast(
     subtitle: &str,
     file_path: Option<PathBuf>,
     preview: Option<ToastPreview>,
+    color_swatch: Option<(u8, u8, u8)>,
 ) {
     close_toast();
 
@@ -889,6 +937,7 @@ fn show_bottom_right_toast(
             subtitle: subtitle.to_string(),
             file_path,
             preview,
+            color_swatch,
         };
         render_and_present_toast(hwnd, &state);
 
@@ -952,7 +1001,7 @@ pub fn commit_and_close(result_img: Option<RgbaImage>) {
                 } else {
                     format!("{file_label} (Click to open)")
                 };
-                show_bottom_right_toast("Screenshot saved", &status, Some(path), preview);
+                show_bottom_right_toast("Screenshot saved", &status, Some(path), preview, None);
             }
             Err(err) => {
                 eprintln!("Failed to save screenshot: {err}");
@@ -961,7 +1010,7 @@ pub fn commit_and_close(result_img: Option<RgbaImage>) {
                 } else {
                     "Capture failed"
                 };
-                show_bottom_right_toast(title, "Could not write PNG file", None, preview);
+                show_bottom_right_toast(title, "Could not write PNG file", None, preview, None);
             }
         }
     }
@@ -1196,9 +1245,10 @@ unsafe extern "system" fn color_mouse_hook(code: i32, wparam: WPARAM, lparam: LP
 fn copy_hex_color(rgb: (u8, u8, u8)) {
     let hex = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
     let _ = copy_text_to_clipboard(&hex);
-    show_info_toast(
+    show_color_toast(
         "Color copied",
         &format!("{hex}  ·  RGB {}, {}, {}", rgb.0, rgb.1, rgb.2),
+        rgb,
     );
 }
 
@@ -2112,6 +2162,55 @@ unsafe extern "system" fn overlay_wnd_proc(
     }
 }
 
+/// Loads the icon for one full-pill slot from `assets\<name>` next to the
+/// executable (or working directory). Caller owns the handle and must
+/// `DestroyIcon` it.
+unsafe fn load_pill_icon(slot: i32) -> Option<HICON> {
+    unsafe {
+        let file = PILL_ICON_FILES.get(slot.unsigned_abs() as usize)?;
+        let size = pill_icon_size_for_slot(slot);
+        for path in candidate_asset_paths(&format!("assets\\{file}")) {
+            if !path.exists() {
+                continue;
+            }
+            let wide: Vec<u16> = path
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Ok(handle) = LoadImageW(
+                None,
+                PCWSTR::from_raw(wide.as_ptr()),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_LOADFROMFILE,
+            ) {
+                let icon = HICON(handle.0);
+                if !icon.is_invalid() {
+                    return Some(icon);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Draws `icon` centered in the `(left, top, right, bottom)` slot.
+unsafe fn draw_pill_icon(
+    mem_dc: HDC, icon: HICON, slot: i32,
+    left: i32, top: i32, right: i32, bottom: i32,
+) {
+    unsafe {
+        let wanted = pill_icon_size_for_slot(slot);
+        let size = wanted.min(right - left).min(bottom - top);
+        if size <= 0 { return; }
+        let ix = left + ((right - left) - size) / 2;
+        let iy = top + ((bottom - top) - size) / 2;
+        let _ = DrawIconEx(mem_dc, ix, iy, icon, size, size, 0, None, DI_NORMAL);
+    }
+}
+
 unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
     unsafe {
         let (current_mode, hovered_slot, color_frozen) = SESSION.with(|cell| {
@@ -2124,25 +2223,20 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
         let compact = current_mode == CaptureMode::ColorPicker;
         let freeze_locked = freeze_debounce_active();
         let freeze_label = if color_frozen { "Unfreeze" } else { "Freeze" };
-        let labels: &[&str] = if compact {
-            &["Back", freeze_label, "Exit"]
-        } else {
-            &[
-                CaptureMode::Rectangle.label(),
-                CaptureMode::Freehand.label(),
-                CaptureMode::OneDisplay.label(),
-                CaptureMode::AllDisplays.label(),
-                CaptureMode::ColorPicker.label(),
-                CaptureMode::CopyText.label(),
-                "Cancel",
-            ]
-        };
+        // The full pill renders one icon per slot; the compact Color-mode pill
+        // keeps its text labels (Back / Freeze / Exit have no icons).
+        let compact_labels: [&str; 3] = ["Back", freeze_label, "Exit"];
+        let labels: &[&str] = &compact_labels;
         let width = if compact {
             COMPACT_PILL_WIDTH
         } else {
             PILL_WIDTH
         };
-        let btn_count = labels.len() as i32;
+        let btn_count = if compact {
+            COMPACT_PILL_BTN_COUNT
+        } else {
+            PILL_BTN_COUNT
+        };
         let slot_w = width / btn_count;
         let destructive = btn_count - 1;
 
@@ -2280,41 +2374,91 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
                 );
 
                 let _ = SetBkMode(mem_dc, TRANSPARENT);
-                for (i, text) in labels.iter().enumerate() {
-                    let idx = i as i32;
-                    let left = idx * slot_w + 5;
-                    let right = (idx + 1) * slot_w - 5;
-                    let top = 6;
-                    let bottom = PILL_HEIGHT - 6;
+                if compact {
+                    // Compact pill (Color mode): text labels, unchanged.
+                    for (i, text) in labels.iter().enumerate() {
+                        let idx = i as i32;
+                        let left = idx * slot_w + 5;
+                        let right = (idx + 1) * slot_w - 5;
+                        let top = 6;
+                        let bottom = PILL_HEIGHT - 6;
 
-                    let is_active = if compact {
-                        idx == 1 && color_frozen && !freeze_locked
-                    } else {
-                        current_mode.slot() == idx
-                    };
+                        let is_active = idx == 1 && color_frozen && !freeze_locked;
 
-                    let chosen_font = if is_active { active_font } else { font };
-                    let old_f = SelectObject(mem_dc, chosen_font.into());
+                        let chosen_font = if is_active { active_font } else { font };
+                        let old_f = SelectObject(mem_dc, chosen_font.into());
 
-                    let text_color = if is_active {
-                        colorref(255, 255, 255)
-                    } else if compact && freeze_locked && idx == 1 {
-                        // Greyed out while the toggle is debounced.
-                        colorref(127, 140, 154)
-                    } else if idx == destructive {
-                        colorref(254, 205, 211)
-                    } else {
-                        colorref(241, 245, 249)
-                    };
-                    let _ = SetTextColor(mem_dc, text_color);
+                        let text_color = if is_active {
+                            colorref(255, 255, 255)
+                        } else if freeze_locked && idx == 1 {
+                            // Greyed out while the toggle is debounced.
+                            colorref(127, 140, 154)
+                        } else if idx == destructive {
+                            colorref(254, 205, 211)
+                        } else {
+                            colorref(241, 245, 249)
+                        };
+                        let _ = SetTextColor(mem_dc, text_color);
 
-                    let wide: Vec<u16> = text.encode_utf16().collect();
-                    let mut extent = SIZE::default();
-                    let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut extent);
-                    let tx = left + ((right - left) - extent.cx).max(4) / 2;
-                    let ty = top + ((bottom - top) - extent.cy).max(2) / 2;
-                    let _ = TextOutW(mem_dc, tx, ty, &wide);
-                    let _ = SelectObject(mem_dc, old_f);
+                        let wide: Vec<u16> = text.encode_utf16().collect();
+                        let mut extent = SIZE::default();
+                        let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut extent);
+                        let tx = left + ((right - left) - extent.cx).max(4) / 2;
+                        let ty = top + ((bottom - top) - extent.cy).max(2) / 2;
+                        let _ = TextOutW(mem_dc, tx, ty, &wide);
+                        let _ = SelectObject(mem_dc, old_f);
+                    }
+                } else {
+                    // Full pill: one icon per slot, loaded from assets\.
+                    let mut drawn_icons: Vec<(usize, HICON)> = Vec::new();
+                    let mut missing: Vec<i32> = Vec::new();
+                    for i in 0..btn_count {
+                        let left = i * slot_w + 5;
+                        let right = (i + 1) * slot_w - 5;
+                        let top = 6;
+                        let bottom = PILL_HEIGHT - 6;
+                        match load_pill_icon(i) {
+                            Some(icon) => {
+                                draw_pill_icon(mem_dc, icon, i, left, top, right, bottom); // add `i`
+                                drawn_icons.push((i as usize, icon));
+                            }
+                            None => missing.push(i),
+                        }
+                    }
+                    for (_, icon) in drawn_icons {
+                        let _ = DestroyIcon(icon);
+                    }
+                    // Fallback when the icons are unavailable (e.g. the
+                    // portable exe runs without its assets folder): render
+                    // short text labels in the empty slots.
+                    if !missing.is_empty() {
+                        const FALLBACK_LABELS: [&str; PILL_BTN_COUNT as usize] = [
+                            "Rect",
+                            "Free",
+                            "1 Dsp",
+                            "All",
+                            "Color",
+                            "Text",
+                            "X",
+                        ];
+                        let old_f = SelectObject(mem_dc, font.into());
+                        let _ = SetTextColor(mem_dc, colorref(241, 245, 249));
+                        for i in missing {
+                            let left = i * slot_w + 5;
+                            let right = (i + 1) * slot_w - 5;
+                            let top = 6;
+                            let bottom = PILL_HEIGHT - 6;
+                            if let Some(text) = FALLBACK_LABELS.get(i as usize) {
+                                let wide: Vec<u16> = text.encode_utf16().collect();
+                                let mut extent = SIZE::default();
+                                let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut extent);
+                                let tx = left + ((right - left) - extent.cx).max(4) / 2;
+                                let ty = top + ((bottom - top) - extent.cy).max(2) / 2;
+                                let _ = TextOutW(mem_dc, tx, ty, &wide);
+                            }
+                        }
+                        let _ = SelectObject(mem_dc, old_f);
+                    }
                 }
 
                 let mut read_back = vec![0u8; (width * PILL_HEIGHT * 4) as usize];
