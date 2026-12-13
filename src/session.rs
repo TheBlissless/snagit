@@ -1,7 +1,8 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     mem::size_of,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use image::RgbaImage;
 use windows::{
@@ -11,39 +12,63 @@ use windows::{
         Graphics::Gdi::{
             BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
             CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect,
-            GetDC, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx, Polyline, ReleaseDC,
-            SelectObject, SetBkMode, SetTextColor, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER,
-            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS,
-            DEFAULT_CHARSET, DEFAULT_QUALITY, DIB_RGB_COLORS, FF_DONTCARE, FW_MEDIUM, FW_SEMIBOLD,
-            HBRUSH, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+            GetDC, GetStockObject, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx,
+            Polyline, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW,
+            UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
+            DEFAULT_QUALITY, DIB_RGB_COLORS, FF_DONTCARE, FW_MEDIUM, FW_SEMIBOLD, HBRUSH, HDC,
+            OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
         },
+        System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE},
+            Controls::{EM_SETMARGINS, EM_SETSEL},
+            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus},
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect,
-                KillTimer, LoadCursorW, RegisterClassW, SetForegroundWindow, SetTimer,
-                SetWindowPos, ShowWindow, SystemParametersInfoW, UpdateLayeredWindow, CS_HREDRAW,
-                CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, ULW_ALPHA, WM_DESTROY, WM_ERASEBKGND,
-                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                AdjustWindowRect, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+                GetClientRect, GetCursorPos, GetSystemMetrics, GetWindowRect, KillTimer,
+                LoadCursorW, MoveWindow, RegisterClassW, SendMessageW, SetCursor,
+                SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
+                ShowWindow, SystemParametersInfoW, UnhookWindowsHookEx, UpdateLayeredWindow,
+                CS_HREDRAW, CS_VREDRAW, EC_LEFTMARGIN, EC_RIGHTMARGIN,
+                ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN, HHOOK, HWND_TOPMOST,
+                IDC_ARROW, IDC_HAND, MSLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, ULW_ALPHA,
+                WH_MOUSE_LL, WINDOW_STYLE, WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+                WM_SETFONT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
+                WS_EX_CLIENTEDGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+                WS_VISIBLE, WS_VSCROLL,
             },
         },
     },
 };
 
-use crate::capture::{
-    capture_frozen_displays, colorref, copy_rgba_to_clipboard, crop_freehand_image,
-    crop_rect_image, save_rgba_screenshot, FrozenCapture,
+use crate::{
+    capture::{
+        capture_frozen_displays, colorref, copy_rgba_to_clipboard, copy_text_to_clipboard,
+        crop_freehand_image, crop_rect_image, save_rgba_screenshot, screen_pixel_color,
+        FrozenCapture,
+    },
+    ocr::recognize_text,
 };
 
-const PILL_WIDTH: i32 = 600;
+const PILL_WIDTH: i32 = 770;
 const PILL_HEIGHT: i32 = 44;
-const PILL_BTN_COUNT: i32 = 5;
 const PILL_RADIUS: f64 = 8.0;
 const BTN_RADIUS: f64 = 5.0;
+const PILL_BTN_COUNT: i32 = 7;
+
+const COMPACT_PILL_WIDTH: i32 = 330;
+const COMPACT_PILL_BTN_COUNT: i32 = 3;
+
+const HINT_WIDTH: i32 = 198;
+const HINT_HEIGHT: i32 = 70;
+const HINT_RADIUS: f64 = 8.0;
+const HINT_OFFSET_X: i32 = 18;
+const HINT_OFFSET_Y: i32 = 22;
 
 const PREVIEW_BOX_W: i32 = 304;
 const PREVIEW_BOX_H: i32 = 304;
@@ -54,6 +79,8 @@ const TOAST_HEIGHT: i32 = 372;
 const TOAST_RADIUS: f64 = 8.0;
 const TOAST_TIMER_ID: usize = 42;
 const TOAST_DURATION_MS: u32 = 3500;
+const FREEZE_DEBOUNCE_TIMER_ID: usize = 43;
+const FREEZE_DEBOUNCE_MS: u32 = 500;
 
 const MA_NOACTIVATE: isize = 3;
 
@@ -63,6 +90,8 @@ enum CaptureMode {
     Freehand,
     OneDisplay,
     AllDisplays,
+    ColorPicker,
+    CopyText,
 }
 
 impl CaptureMode {
@@ -72,6 +101,31 @@ impl CaptureMode {
             CaptureMode::Freehand => "Freehand",
             CaptureMode::OneDisplay => "1 Display",
             CaptureMode::AllDisplays => "All Displays",
+            CaptureMode::ColorPicker => "Color",
+            CaptureMode::CopyText => "Copy Text",
+        }
+    }
+
+    fn slot(self) -> i32 {
+        match self {
+            CaptureMode::Rectangle => 0,
+            CaptureMode::Freehand => 1,
+            CaptureMode::OneDisplay => 2,
+            CaptureMode::AllDisplays => 3,
+            CaptureMode::ColorPicker => 4,
+            CaptureMode::CopyText => 5,
+        }
+    }
+
+    fn from_slot(slot: i32) -> Option<Self> {
+        match slot {
+            0 => Some(CaptureMode::Rectangle),
+            1 => Some(CaptureMode::Freehand),
+            2 => Some(CaptureMode::OneDisplay),
+            3 => Some(CaptureMode::AllDisplays),
+            4 => Some(CaptureMode::ColorPicker),
+            5 => Some(CaptureMode::CopyText),
+            _ => None,
         }
     }
 }
@@ -79,6 +133,8 @@ impl CaptureMode {
 struct SessionState {
     overlay_hwnd: HWND,
     pill_hwnd: HWND,
+    hint_hwnd: HWND,
+    mouse_hook: HHOOK,
     frozen: FrozenCapture,
     mode: CaptureMode,
     hovered_slot: Option<i32>,
@@ -89,6 +145,7 @@ struct SessionState {
     hovered_display: Option<usize>,
     dragging_pill: bool,
     pill_drag_offset: POINT,
+    color_frozen: bool,
 }
 
 struct ToastPreview {
@@ -111,6 +168,15 @@ struct ToastState {
 thread_local! {
     static SESSION: RefCell<Option<SessionState>> = const { RefCell::new(None) };
     static TOAST: RefCell<Option<ToastState>> = const { RefCell::new(None) };
+    static TEXT_RESULT: RefCell<Option<TextResultState>> = const { RefCell::new(None) };
+    static LAST_HINT_RENDER: Cell<Option<Instant>> = const { Cell::new(None) };
+    static FREEZE_DEBOUNCE_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+struct TextResultState {
+    hwnd: HWND,
+    edit_hwnd: HWND,
+    brush: HBRUSH,
 }
 
 /// Signed distance to a rounded box centered at origin with half-extents `(hx, hy)` and corner radius `r`.
@@ -268,6 +334,206 @@ unsafe fn present_layered_bgra(
     }
 }
 
+fn virtual_screen_rect() -> RECT {
+    unsafe {
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+        RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+}
+
+fn hint_position(cursor: POINT) -> (i32, i32) {
+    let screen = virtual_screen_rect();
+    let mut x = cursor.x + HINT_OFFSET_X;
+    let mut y = cursor.y + HINT_OFFSET_Y;
+
+    if x + HINT_WIDTH > screen.right {
+        x = cursor.x - HINT_WIDTH - HINT_OFFSET_X;
+    }
+    if y + HINT_HEIGHT > screen.bottom {
+        y = cursor.y - HINT_HEIGHT - HINT_OFFSET_Y;
+    }
+
+    (
+        x.max(screen.left),
+        y.max(screen.top),
+    )
+}
+
+unsafe fn render_and_present_hint(hwnd: HWND, x: i32, y: i32, rgb: Option<(u8, u8, u8)>) {
+    unsafe {
+        let mut buf = vec![0u8; (HINT_WIDTH * HINT_HEIGHT * 4) as usize];
+        draw_aa_rounded_rect(
+            &mut buf,
+            HINT_WIDTH,
+            HINT_HEIGHT,
+            RECT {
+                left: 0,
+                top: 0,
+                right: HINT_WIDTH,
+                bottom: HINT_HEIGHT,
+            },
+            HINT_RADIUS,
+            (30, 34, 42, 255),
+            Some((75, 85, 104, 255)),
+            1.5,
+        );
+
+        let swatch = rgb.unwrap_or((20, 23, 29));
+        draw_aa_rounded_rect(
+            &mut buf,
+            HINT_WIDTH,
+            HINT_HEIGHT,
+            RECT {
+                left: 12,
+                top: 15,
+                right: 54,
+                bottom: 57,
+            },
+            6.0,
+            (swatch.0, swatch.1, swatch.2, 255),
+            Some((148, 163, 184, 255)),
+            1.0,
+        );
+
+        let hex = rgb
+            .map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}"))
+            .unwrap_or_else(|| "#------".to_string());
+        let rgb_line = rgb
+            .map(|(r, g, b)| format!("RGB {r}, {g}, {b}"))
+            .unwrap_or_else(|| "Move to sample".to_string());
+
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: HINT_WIDTH,
+            biHeight: -HINT_HEIGHT,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+
+        let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+        if let Ok(bmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            if !bmp.is_invalid() && !bits.is_null() {
+                core::ptr::copy_nonoverlapping(buf.as_ptr(), bits.cast::<u8>(), buf.len());
+                let old_bmp = SelectObject(mem_dc, bmp.into());
+
+                let hex_font = CreateFontW(
+                    -16,
+                    0,
+                    0,
+                    0,
+                    FW_SEMIBOLD.0 as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    DEFAULT_QUALITY,
+                    FF_DONTCARE.0 as u32,
+                    w!("Segoe UI"),
+                );
+                let rgb_font = CreateFontW(
+                    -12,
+                    0,
+                    0,
+                    0,
+                    FW_MEDIUM.0 as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    DEFAULT_QUALITY,
+                    FF_DONTCARE.0 as u32,
+                    w!("Segoe UI"),
+                );
+                let tip_font = CreateFontW(
+                    -10,
+                    0,
+                    0,
+                    0,
+                    FW_MEDIUM.0 as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    DEFAULT_QUALITY,
+                    FF_DONTCARE.0 as u32,
+                    w!("Segoe UI"),
+                );
+
+                let _ = SetBkMode(mem_dc, TRANSPARENT);
+
+                let old_f = SelectObject(mem_dc, hex_font.into());
+                let _ = SetTextColor(mem_dc, colorref(255, 255, 255));
+                let hex_wide: Vec<u16> = hex.encode_utf16().collect();
+                let _ = TextOutW(mem_dc, 64, 8, &hex_wide);
+                let _ = SelectObject(mem_dc, old_f);
+
+                let old_f = SelectObject(mem_dc, rgb_font.into());
+                let _ = SetTextColor(mem_dc, colorref(203, 213, 225));
+                let rgb_wide: Vec<u16> = rgb_line.encode_utf16().collect();
+                let _ = TextOutW(mem_dc, 64, 31, &rgb_wide);
+                let _ = SelectObject(mem_dc, old_f);
+
+                let old_f = SelectObject(mem_dc, tip_font.into());
+                let _ = SetTextColor(mem_dc, colorref(100, 116, 139));
+                let tip: Vec<u16> = "Left click to copy".encode_utf16().collect();
+                let _ = TextOutW(mem_dc, 64, 48, &tip);
+                let _ = SelectObject(mem_dc, old_f);
+
+                let mut read_back = vec![0u8; (HINT_WIDTH * HINT_HEIGHT * 4) as usize];
+                core::ptr::copy_nonoverlapping(
+                    bits.cast::<u8>(),
+                    read_back.as_mut_ptr(),
+                    read_back.len(),
+                );
+                for py in 0..HINT_HEIGHT {
+                    for px in 0..HINT_WIDTH {
+                        let idx = ((py * HINT_WIDTH + px) * 4) as usize;
+                        let a = buf[idx + 3] as f64 / 255.0;
+                        read_back[idx] = (read_back[idx] as f64 * a).round() as u8;
+                        read_back[idx + 1] = (read_back[idx + 1] as f64 * a).round() as u8;
+                        read_back[idx + 2] = (read_back[idx + 2] as f64 * a).round() as u8;
+                        read_back[idx + 3] = buf[idx + 3];
+                    }
+                }
+
+                let _ = DeleteObject(hex_font.into());
+                let _ = DeleteObject(rgb_font.into());
+                let _ = DeleteObject(tip_font.into());
+                let _ = SelectObject(mem_dc, old_bmp);
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+
+                present_layered_bgra(hwnd, x, y, HINT_WIDTH, HINT_HEIGHT, &read_back);
+                return;
+            }
+            let _ = DeleteObject(bmp.into());
+        }
+
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+    }
+}
+
 fn build_toast_preview(img: &RgbaImage) -> Option<ToastPreview> {
     let (src_w, src_h) = img.dimensions();
     if src_w == 0 || src_h == 0 {
@@ -333,12 +599,30 @@ pub fn has_active_session() -> bool {
     SESSION.with(|cell| cell.borrow().is_some())
 }
 
+pub fn handle_escape() {
+    let mode = SESSION.with(|cell| cell.borrow().as_ref().map(|s| s.mode));
+    match mode {
+        Some(CaptureMode::ColorPicker) => exit_color_picker_to_frozen(),
+        Some(_) => commit_and_close(None),
+        None => {}
+    }
+}
+
 pub fn close_session() {
+    FREEZE_DEBOUNCE_UNTIL.with(|cell| cell.set(None));
     let extracted = SESSION.with(|cell| cell.borrow_mut().take());
     if let Some(state) = extracted {
         unsafe {
+            // Remove the global hook first so it can no longer fire while the
+            // session windows are torn down.
+            if !state.mouse_hook.is_invalid() {
+                let _ = UnhookWindowsHookEx(state.mouse_hook);
+            }
             if !state.pill_hwnd.is_invalid() {
                 let _ = DestroyWindow(state.pill_hwnd);
+            }
+            if !state.hint_hwnd.is_invalid() {
+                let _ = DestroyWindow(state.hint_hwnd);
             }
             if !state.overlay_hwnd.is_invalid() {
                 let _ = DestroyWindow(state.overlay_hwnd);
@@ -699,9 +983,9 @@ fn raise_pill_above_overlay() {
     });
 }
 
-fn slot_from_x(x: i32) -> i32 {
-    let slot_w = PILL_WIDTH / PILL_BTN_COUNT;
-    (x / slot_w).clamp(0, PILL_BTN_COUNT - 1)
+fn slot_from_x(x: i32, total_width: i32, count: i32) -> i32 {
+    let slot_w = (total_width / count).max(1);
+    (x / slot_w).clamp(0, count - 1)
 }
 
 unsafe fn draw_thick_rect(hdc: HDC, r: RECT, thickness: i32, brush: HBRUSH) {
@@ -744,6 +1028,757 @@ unsafe fn draw_thick_rect(hdc: HDC, r: RECT, thickness: i32, brush: HBRUSH) {
     }
 }
 
+unsafe extern "system" fn hint_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+fn toast_contains(pt: POINT) -> bool {
+    TOAST.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|t| {
+            let height = if t.preview.is_some() {
+                TOAST_HEIGHT
+            } else {
+                64
+            };
+            pt.x >= t.x && pt.x < t.x + TOAST_WIDTH && pt.y >= t.y && pt.y < t.y + height
+        })
+    })
+}
+
+fn hint_render_due() -> bool {
+    let now = Instant::now();
+    LAST_HINT_RENDER.with(|cell| {
+        let due = cell
+            .get()
+            .map_or(true, |last| now.duration_since(last) >= Duration::from_millis(30));
+        if due {
+            cell.set(Some(now));
+        }
+        due
+    })
+}
+
+/// Samples the color shown at a screen point. In the frozen picker the
+/// undimmed captured frame is authoritative, which also avoids sampling our
+/// own hint window. In live mode the real desktop is read.
+fn sample_color_at(pt: POINT) -> Option<(u8, u8, u8)> {
+    let frozen_sample = SESSION.with(|cell| {
+        let borrow = cell.borrow();
+        let s = borrow.as_ref()?;
+        if s.mode != CaptureMode::ColorPicker || !s.color_frozen {
+            return None;
+        }
+        let x = pt.x - s.frozen.vx;
+        let y = pt.y - s.frozen.vy;
+        if x < 0 || y < 0 || x >= s.frozen.vw || y >= s.frozen.vh {
+            return None;
+        }
+        let px = s.frozen.rgba.get_pixel(x as u32, y as u32);
+        Some((px[0], px[1], px[2]))
+    });
+    frozen_sample.or_else(|| screen_pixel_color(pt.x, pt.y))
+}
+
+/// Samples the pixel under `pt` and shows the color hint above all other windows.
+fn show_color_hint_at(hint_hwnd: HWND, pt: POINT) {
+    unsafe {
+        if hint_hwnd.is_invalid() {
+            return;
+        }
+        if let Some(rgb) = sample_color_at(pt) {
+            let (hx, hy) = hint_position(pt);
+            render_and_present_hint(hint_hwnd, hx, hy, Some(rgb));
+            let _ = ShowWindow(hint_hwnd, SW_SHOWNOACTIVATE);
+            // The overlay is topmost as well, so explicitly raise the hint.
+            let _ = SetWindowPos(
+                hint_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn color_mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code < 0 {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+
+        let (active, pill_hwnd, hint_hwnd) = SESSION.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|s| {
+                    (
+                        s.mode == CaptureMode::ColorPicker,
+                        s.pill_hwnd,
+                        s.hint_hwnd,
+                    )
+                })
+                .unwrap_or((false, HWND::default(), HWND::default()))
+        });
+        if !active || hint_hwnd.is_invalid() {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let pt = info.pt;
+
+        let mut pill_rect = RECT::default();
+        let _ = GetWindowRect(pill_hwnd, &mut pill_rect);
+        let over_pill = pt.x >= pill_rect.left
+            && pt.x < pill_rect.right
+            && pt.y >= pill_rect.top
+            && pt.y < pill_rect.bottom;
+        let over_toast = toast_contains(pt);
+
+        match wparam.0 as u32 {
+            WM_MOUSEMOVE => {
+                if over_pill || over_toast {
+                    let _ = ShowWindow(hint_hwnd, SW_HIDE);
+                } else if hint_render_due() {
+                    show_color_hint_at(hint_hwnd, pt);
+                }
+                CallNextHookEx(None, code, wparam, lparam)
+            }
+            WM_LBUTTONDOWN => {
+                if over_pill || over_toast {
+                    // Let the pill buttons and toast behave normally.
+                    return CallNextHookEx(None, code, wparam, lparam);
+                }
+                let _ = ShowWindow(hint_hwnd, SW_HIDE);
+                if let Some(rgb) = sample_color_at(pt) {
+                    copy_hex_color(rgb);
+                }
+                // Swallow the click so it does not activate the app below.
+                LRESULT(1)
+            }
+            WM_LBUTTONUP => {
+                if over_pill || over_toast {
+                    return CallNextHookEx(None, code, wparam, lparam);
+                }
+                // Swallow the matching release as well.
+                LRESULT(1)
+            }
+            _ => CallNextHookEx(None, code, wparam, lparam),
+        }
+    }
+}
+
+fn copy_hex_color(rgb: (u8, u8, u8)) {
+    let hex = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
+    let _ = copy_text_to_clipboard(&hex);
+    show_info_toast(
+        "Color copied",
+        &format!("{hex}  ·  RGB {}, {}, {}", rgb.0, rgb.1, rgb.2),
+    );
+}
+
+unsafe fn enter_color_picker(pill_hwnd: HWND) {
+    unsafe {
+        let (overlay_hwnd, hint_hwnd) = SESSION.with(|cell| {
+            let borrow = cell.borrow();
+            match borrow.as_ref() {
+                Some(s) => (s.overlay_hwnd, s.hint_hwnd),
+                None => (HWND::default(), HWND::default()),
+            }
+        });
+        if overlay_hwnd.is_invalid() {
+            return;
+        }
+
+        // Track the mouse globally so picker clicks can be swallowed before
+        // they reach the frozen overlay (or the live desktop below it).
+        let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(color_mouse_hook), None, 0) else {
+            return;
+        };
+
+        // Force the first hover sample to render immediately.
+        LAST_HINT_RENDER.with(|cell| cell.set(None));
+        FREEZE_DEBOUNCE_UNTIL.with(|cell| cell.set(None));
+
+        let mut win_rect = RECT::default();
+        let _ = GetWindowRect(pill_hwnd, &mut win_rect);
+
+        SESSION.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            if let Some(s) = borrow.as_mut() {
+                s.mouse_hook = hook;
+                s.mode = CaptureMode::ColorPicker;
+                s.color_frozen = true;
+                s.hovered_slot = None;
+                s.dragging_selection = false;
+                s.freehand_points.clear();
+            }
+        });
+
+        // Repaint the (still visible) overlay with the bright, undimmed frame.
+        let _ = InvalidateRect(Some(overlay_hwnd), None, false);
+        let _ = UpdateWindow(overlay_hwnd);
+
+        // Keep the pill's center fixed while it shrinks to the compact size.
+        let compact_left = win_rect.left + (PILL_WIDTH - COMPACT_PILL_WIDTH) / 2;
+        let _ = SetWindowPos(
+            pill_hwnd,
+            Some(HWND_TOPMOST),
+            compact_left,
+            win_rect.top,
+            COMPACT_PILL_WIDTH,
+            PILL_HEIGHT,
+            SWP_NOACTIVATE,
+        );
+        render_and_present_pill(pill_hwnd, compact_left, win_rect.top);
+        raise_pill_above_overlay();
+
+        if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+            let _ = SetCursor(Some(cursor));
+        }
+
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let mut pill_rect = RECT::default();
+        let _ = GetWindowRect(pill_hwnd, &mut pill_rect);
+        let over_pill = cursor.x >= pill_rect.left
+            && cursor.x < pill_rect.right
+            && cursor.y >= pill_rect.top
+            && cursor.y < pill_rect.bottom;
+
+        if !hint_hwnd.is_invalid() {
+            if over_pill || toast_contains(cursor) {
+                let _ = ShowWindow(hint_hwnd, SW_HIDE);
+            } else {
+                show_color_hint_at(hint_hwnd, cursor);
+            }
+        }
+    }
+}
+
+/// True while the freeze/unfreeze toggle is inside its cooldown window.
+fn freeze_debounce_active() -> bool {
+    FREEZE_DEBOUNCE_UNTIL.with(|cell| {
+        cell.get()
+            .is_some_and(|until| Instant::now() < until)
+    })
+}
+
+/// Starts the toggle cooldown and schedules a pill repaint for when it ends.
+fn arm_freeze_debounce(pill_hwnd: HWND) {
+    FREEZE_DEBOUNCE_UNTIL.with(|cell| {
+        cell.set(Some(Instant::now() + Duration::from_millis(FREEZE_DEBOUNCE_MS as u64)))
+    });
+    if !pill_hwnd.is_invalid() {
+        unsafe {
+            let _ = SetTimer(
+                Some(pill_hwnd),
+                FREEZE_DEBOUNCE_TIMER_ID,
+                FREEZE_DEBOUNCE_MS,
+                None,
+            );
+        }
+    }
+}
+
+/// Toggles the color picker between the frozen (undimmed) frame and the live
+/// desktop. Re-freezing captures a fresh frame.
+pub fn toggle_color_freeze() {
+    if freeze_debounce_active() {
+        // Swallow clicks that arrive inside the cooldown window: rapid
+        // freeze/unfreeze toggling corrupts the overlay/pill state.
+        return;
+    }
+
+    let (pill_hwnd, overlay_hwnd, hint_hwnd, was_frozen) = SESSION.with(|cell| {
+        let borrow = cell.borrow();
+        match borrow.as_ref() {
+            Some(s) if s.mode == CaptureMode::ColorPicker => (
+                s.pill_hwnd,
+                s.overlay_hwnd,
+                s.hint_hwnd,
+                s.color_frozen,
+            ),
+            _ => (
+                HWND::default(),
+                HWND::default(),
+                HWND::default(),
+                true,
+            ),
+        }
+    });
+
+    if pill_hwnd.is_invalid() || overlay_hwnd.is_invalid() {
+        return;
+    }
+
+    let mut pill_rect = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(pill_hwnd, &mut pill_rect);
+        let _ = ShowWindow(hint_hwnd, SW_HIDE);
+    }
+
+    if was_frozen {
+        // Show the live desktop again; sampling now reads real pixels.
+        unsafe {
+            let _ = ShowWindow(overlay_hwnd, SW_HIDE);
+        }
+        SESSION.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.color_frozen = false;
+            }
+        });
+    } else {
+        // Capture a fresh frame while our own windows are out of the way.
+        unsafe {
+            close_toast();
+            let _ = ShowWindow(pill_hwnd, SW_HIDE);
+            let new_frozen = capture_frozen_displays().ok();
+
+            SESSION.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                if let Some(s) = borrow.as_mut() {
+                    if let Some(new_frozen) = new_frozen {
+                        s.frozen.destroy_bitmaps();
+                        s.frozen = new_frozen;
+                    }
+                    s.color_frozen = true;
+                }
+            });
+
+            let (left, top, width, height) = SESSION.with(|cell| {
+                let borrow = cell.borrow();
+                match borrow.as_ref() {
+                    Some(s) => (s.frozen.vx, s.frozen.vy, s.frozen.vw, s.frozen.vh),
+                    None => (0, 0, 1, 1),
+                }
+            });
+
+            let _ = ShowWindow(pill_hwnd, SW_SHOW);
+            let _ = SetWindowPos(
+                pill_hwnd,
+                Some(HWND_TOPMOST),
+                pill_rect.left,
+                pill_rect.top,
+                COMPACT_PILL_WIDTH,
+                PILL_HEIGHT,
+                SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                overlay_hwnd,
+                Some(HWND_TOPMOST),
+                left,
+                top,
+                width,
+                height,
+                SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(overlay_hwnd, SW_SHOW);
+            let _ = InvalidateRect(Some(overlay_hwnd), None, false);
+        }
+    }
+
+    // Arm the cooldown before the repaint so the pill renders the greyed
+    // Freeze/Unfreeze entry right away.
+    arm_freeze_debounce(pill_hwnd);
+
+    unsafe {
+        render_and_present_pill(pill_hwnd, pill_rect.left, pill_rect.top);
+        raise_pill_above_overlay();
+        if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+            let _ = SetCursor(Some(cursor));
+        }
+
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let mut current_pill = RECT::default();
+        let _ = GetWindowRect(pill_hwnd, &mut current_pill);
+        let over_pill = cursor.x >= current_pill.left
+            && cursor.x < current_pill.right
+            && cursor.y >= current_pill.top
+            && cursor.y < current_pill.bottom;
+        if over_pill || toast_contains(cursor) {
+            let _ = ShowWindow(hint_hwnd, SW_HIDE);
+        } else {
+            show_color_hint_at(hint_hwnd, cursor);
+        }
+    }
+}
+
+/// Leaves the live color picker, takes a fresh screenshot and returns to the
+/// frozen selection overlay.
+pub fn exit_color_picker_to_frozen() {
+    let (pill_hwnd, overlay_hwnd, hint_hwnd, mouse_hook, vx, vy) =
+        SESSION.with(|cell| {
+            let borrow = cell.borrow();
+            match borrow.as_ref() {
+                Some(s) if s.mode == CaptureMode::ColorPicker => (
+                    s.pill_hwnd,
+                    s.overlay_hwnd,
+                    s.hint_hwnd,
+                    s.mouse_hook,
+                    s.frozen.vx,
+                    s.frozen.vy,
+                ),
+                _ => (
+                    HWND::default(),
+                    HWND::default(),
+                    HWND::default(),
+                    HHOOK::default(),
+                    0,
+                    0,
+                ),
+            }
+        });
+
+    if pill_hwnd.is_invalid() || overlay_hwnd.is_invalid() {
+        return;
+    }
+
+    // Do not bake the color toast into the freshly captured frame.
+    close_toast();
+    // Drop any pending freeze-toggle cooldown; the pill timer is killed
+    // together with the mode switch below.
+    FREEZE_DEBOUNCE_UNTIL.with(|cell| cell.set(None));
+
+    unsafe {
+        let _ = ShowWindow(hint_hwnd, SW_HIDE);
+        if !mouse_hook.is_invalid() {
+            let _ = UnhookWindowsHookEx(mouse_hook);
+        }
+        let _ = KillTimer(Some(pill_hwnd), FREEZE_DEBOUNCE_TIMER_ID);
+
+        let mut pill_rect = RECT::default();
+        let _ = GetWindowRect(pill_hwnd, &mut pill_rect);
+
+        // Hide our own windows while capturing so the new frozen frame shows
+        // the real desktop underneath.
+        let _ = ShowWindow(pill_hwnd, SW_HIDE);
+        let _ = ShowWindow(overlay_hwnd, SW_HIDE);
+        let new_frozen = capture_frozen_displays().ok();
+
+        SESSION.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            if let Some(s) = borrow.as_mut() {
+                s.mouse_hook = HHOOK::default();
+                s.mode = CaptureMode::Rectangle;
+                s.color_frozen = false;
+                s.hovered_slot = None;
+                s.dragging_selection = false;
+                s.freehand_points.clear();
+                s.drag_start = POINT::default();
+                s.drag_current = POINT::default();
+                s.hovered_display = None;
+                if let Some(new_frozen) = new_frozen {
+                    s.frozen.destroy_bitmaps();
+                    s.frozen = new_frozen;
+                }
+            }
+        });
+
+        let (left, top, width, height) = SESSION.with(|cell| {
+            let borrow = cell.borrow();
+            match borrow.as_ref() {
+                Some(s) => (
+                    s.frozen.vx,
+                    s.frozen.vy,
+                    s.frozen.vw,
+                    s.frozen.vh,
+                ),
+                None => (vx, vy, 0, 0),
+            }
+        });
+
+        let _ = ShowWindow(pill_hwnd, SW_SHOW);
+        let restored_left = pill_rect.left - (PILL_WIDTH - COMPACT_PILL_WIDTH) / 2;
+        let _ = SetWindowPos(
+            pill_hwnd,
+            Some(HWND_TOPMOST),
+            restored_left,
+            pill_rect.top,
+            PILL_WIDTH,
+            PILL_HEIGHT,
+            SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            overlay_hwnd,
+            Some(HWND_TOPMOST),
+            left,
+            top,
+            width,
+            height,
+            SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(overlay_hwnd, SW_SHOW);
+        let _ = InvalidateRect(Some(overlay_hwnd), None, false);
+        render_and_present_pill(pill_hwnd, restored_left, pill_rect.top);
+        raise_pill_above_overlay();
+        if let Ok(cursor) = LoadCursorW(None, IDC_ARROW) {
+            let _ = SetCursor(Some(cursor));
+        }
+        let _ = SetForegroundWindow(overlay_hwnd);
+    }
+}
+
+fn finish_text_capture(img: Option<RgbaImage>, selection: Option<RECT>) {
+    let (vx, vy) = SESSION.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|s| (s.frozen.vx, s.frozen.vy))
+            .unwrap_or((0, 0))
+    });
+    close_session();
+
+    let Some(img) = img else {
+        show_info_toast("No text selected", "Drag a box around the text you want");
+        return;
+    };
+
+    match recognize_text(&img) {
+        Ok(text) => {
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                show_info_toast("No text found", "Try selecting a larger area");
+                return;
+            }
+            let copied = copy_text_to_clipboard(&text).is_ok();
+            let anchor = selection.map(|r| RECT {
+                left: vx + r.left,
+                top: vy + r.top,
+                right: vx + r.right,
+                bottom: vy + r.bottom,
+            });
+            // Keep the captured area open as an editable text panel so the
+            // user can select parts, copy, paste and edit the result.
+            show_text_result(&text, anchor, copied);
+        }
+        Err(err) => {
+            eprintln!("OCR failed: {err}");
+            show_info_toast("Text copy failed", "The OCR engine is unavailable");
+        }
+    }
+}
+
+pub fn close_text_result() {
+    let hwnd = TEXT_RESULT.with(|cell| cell.borrow().as_ref().map(|s| s.hwnd));
+    match hwnd {
+        Some(hwnd) if !hwnd.is_invalid() => unsafe {
+            let _ = DestroyWindow(hwnd);
+        },
+        _ => {}
+    }
+}
+
+unsafe fn register_text_result_class() -> Result<()> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class: PCWSTR = w!("SnagitTextResultClass");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(text_result_wnd_proc),
+            hInstance: instance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        Ok(())
+    }
+}
+
+fn show_text_result(text: &str, anchor: Option<RECT>, copied: bool) {
+    close_text_result();
+
+    unsafe {
+        if let Err(err) = register_text_result_class() {
+            eprintln!("Failed to register text result class: {err}");
+            return;
+        }
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return;
+        };
+
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME;
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 420,
+            bottom: 230,
+        };
+        if let Some(a) = anchor {
+            client.right = (a.right - a.left).clamp(340, 900);
+            client.bottom = (a.bottom - a.top).clamp(170, 520);
+        }
+        let mut outer = client;
+        let _ = AdjustWindowRect(&mut outer, style, false);
+        let outer_w = (outer.right - outer.left).max(220);
+        let outer_h = (outer.bottom - outer.top).max(140);
+
+        let screen = virtual_screen_rect();
+        let (mut x, mut y) = match anchor {
+            Some(a) => (a.left, a.top),
+            None => (screen.left + 140, screen.top + 140),
+        };
+        x = x.clamp(screen.left, (screen.right - outer_w).max(screen.left));
+        y = y.clamp(screen.top, (screen.bottom - outer_h).max(screen.top));
+
+        let title: PCWSTR = if copied {
+            w!("Copied Text")
+        } else {
+            w!("Recognized Text")
+        };
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("SnagitTextResultClass"),
+            title,
+            style,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            return;
+        };
+
+        let edit_style = WS_CHILD
+            | WS_VISIBLE
+            | WS_VSCROLL
+            | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL) as u32);
+        let edit = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            w!("EDIT"),
+            w!(""),
+            edit_style,
+            10,
+            10,
+            (client.right - 20).max(20),
+            (client.bottom - 20).max(20),
+            Some(hwnd),
+            None,
+            None,
+            None,
+        );
+
+        let brush = CreateSolidBrush(colorref(17, 20, 26));
+        match edit {
+            Ok(edit) => {
+                let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                let _ = SetWindowTextW(edit, PCWSTR::from_raw(wide.as_ptr()));
+                let font = GetStockObject(DEFAULT_GUI_FONT);
+                let _ = SendMessageW(
+                    edit,
+                    WM_SETFONT,
+                    Some(WPARAM(font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+                let margins = ((EC_RIGHTMARGIN as isize) << 16) | EC_LEFTMARGIN as isize;
+                let _ = SendMessageW(
+                    edit,
+                    EM_SETMARGINS,
+                    Some(WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize)),
+                    Some(LPARAM(margins)),
+                );
+
+                TEXT_RESULT.with(|cell| {
+                    *cell.borrow_mut() = Some(TextResultState {
+                        hwnd,
+                        edit_hwnd: edit,
+                        brush,
+                    });
+                });
+
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(Some(edit));
+                // Place the caret at the start instead of selecting everything,
+                // so the user can start selecting the parts they need.
+                let _ = SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
+            Err(err) => {
+                eprintln!("Failed to create text result editor: {err}");
+                let _ = DeleteObject(brush.into());
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn text_result_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => {
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let brush = CreateSolidBrush(colorref(22, 26, 32));
+                let _ = FillRect(hdc, &rc, brush);
+                let _ = DeleteObject(brush.into());
+                LRESULT(1)
+            }
+            WM_SIZE => {
+                let edit = TEXT_RESULT.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| s.edit_hwnd)
+                        .unwrap_or_default()
+                });
+                if !edit.is_invalid() {
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    let w = (rc.right - rc.left - 20).max(20);
+                    let h = (rc.bottom - rc.top - 20).max(20);
+                    let _ = MoveWindow(edit, 10, 10, w, h, true);
+                }
+                LRESULT(0)
+            }
+            WM_CTLCOLOREDIT => {
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                let brush = TEXT_RESULT.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| s.brush)
+                        .unwrap_or_default()
+                });
+                let _ = SetTextColor(hdc, colorref(226, 232, 240));
+                let _ = SetBkColor(hdc, colorref(17, 20, 26));
+                LRESULT(brush.0 as isize)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if let Some(state) = TEXT_RESULT.with(|cell| cell.borrow_mut().take()) {
+                    let _ = DeleteObject(state.brush.into());
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 unsafe extern "system" fn overlay_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -753,11 +1788,19 @@ unsafe extern "system" fn overlay_wnd_proc(
     unsafe {
         match msg {
             WM_ERASEBKGND => LRESULT(1),
-            WM_KEYDOWN => {
-                if wparam.0 as u32 == VK_ESCAPE.0 as u32 {
-                    commit_and_close(None);
+            WM_SETCURSOR => {
+                let color_mode = SESSION.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.mode == CaptureMode::ColorPicker)
+                });
+                if color_mode {
+                    if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                        let _ = SetCursor(Some(cursor));
+                    }
+                    return LRESULT(1);
                 }
-                LRESULT(0)
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_LBUTTONDOWN => {
                 let x = (lparam.0 as i16) as i32;
@@ -772,7 +1815,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                     let vw = s.frozen.vw;
                     let vh = s.frozen.vh;
                     match s.mode {
-                        CaptureMode::Rectangle => {
+                        CaptureMode::Rectangle | CaptureMode::CopyText => {
                             s.dragging_selection = true;
                             s.drag_start = pt;
                             s.drag_current = pt;
@@ -805,6 +1848,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             })
                         }
                         CaptureMode::AllDisplays => Some(Some(s.frozen.rgba.clone())),
+                        CaptureMode::ColorPicker => None,
                     }
                 });
 
@@ -826,7 +1870,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                     };
                     if s.dragging_selection {
                         match s.mode {
-                            CaptureMode::Rectangle => {
+                            CaptureMode::Rectangle | CaptureMode::CopyText => {
                                 if s.drag_current.x != pt.x || s.drag_current.y != pt.y {
                                     s.drag_current = pt;
                                     return true;
@@ -885,28 +1929,41 @@ unsafe extern "system" fn overlay_wnd_proc(
                     s.dragging_selection = false;
                     let vw = s.frozen.vw;
                     let vh = s.frozen.vh;
-                    match s.mode {
-                        CaptureMode::Rectangle => {
+                    let (mode, result, selection) = match s.mode {
+                        CaptureMode::Rectangle | CaptureMode::CopyText => {
                             s.drag_current = pt;
                             let r = RECT {
-                                left: s.drag_start.x,
-                                top: s.drag_start.y,
-                                right: s.drag_current.x,
-                                bottom: s.drag_current.y,
+                                left: s.drag_start.x.min(s.drag_current.x),
+                                top: s.drag_start.y.min(s.drag_current.y),
+                                right: s.drag_start.x.max(s.drag_current.x),
+                                bottom: s.drag_start.y.max(s.drag_current.y),
                             };
-                            Some(crop_rect_image(&s.frozen.rgba, r, vw, vh))
+                            (
+                                s.mode,
+                                crop_rect_image(&s.frozen.rgba, r, vw, vh),
+                                Some(r),
+                            )
                         }
                         CaptureMode::Freehand => {
                             s.freehand_points.push(pt);
                             let poly = s.freehand_points.clone();
-                            Some(crop_freehand_image(&s.frozen.rgba, &poly, vw, vh))
+                            (
+                                s.mode,
+                                crop_freehand_image(&s.frozen.rgba, &poly, vw, vh),
+                                None,
+                            )
                         }
-                        _ => None,
-                    }
+                        _ => (s.mode, None, None),
+                    };
+                    result.map(|img| (mode, img, selection))
                 });
 
-                if let Some(img_opt) = finished {
-                    commit_and_close(img_opt);
+                if let Some((mode, img, selection)) = finished {
+                    if mode == CaptureMode::CopyText {
+                        finish_text_capture(Some(img), selection);
+                    } else {
+                        commit_and_close(Some(img));
+                    }
                 }
                 LRESULT(0)
             }
@@ -927,7 +1984,12 @@ unsafe extern "system" fn overlay_wnd_proc(
                     let old_back = SelectObject(back_dc, back_bmp.into());
 
                     let dim_dc = CreateCompatibleDC(Some(hdc));
-                    let old_dim = SelectObject(dim_dc, s.frozen.dimmed_hbitmap.into());
+                    let base_bitmap = if s.mode == CaptureMode::ColorPicker && s.color_frozen {
+                        s.frozen.bright_hbitmap
+                    } else {
+                        s.frozen.dimmed_hbitmap
+                    };
+                    let old_dim = SelectObject(dim_dc, base_bitmap.into());
                     let _ = BitBlt(back_dc, 0, 0, vw, vh, Some(dim_dc), 0, 0, SRCCOPY);
                     let _ = SelectObject(dim_dc, old_dim);
                     let _ = DeleteDC(dim_dc);
@@ -978,7 +2040,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                         let _ = DeleteObject(brush.into());
                     }
 
-                    if s.mode == CaptureMode::Rectangle && s.dragging_selection {
+                    if matches!(s.mode, CaptureMode::Rectangle | CaptureMode::CopyText)
+                        && s.dragging_selection
+                    {
                         let r = RECT {
                             left: s.drag_start.x.min(s.drag_current.x),
                             top: s.drag_start.y.min(s.drag_current.y),
@@ -1000,7 +2064,12 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 SRCCOPY,
                             );
                         }
-                        let brush = CreateSolidBrush(colorref(56, 189, 248));
+                        let border = if s.mode == CaptureMode::CopyText {
+                            colorref(167, 139, 250)
+                        } else {
+                            colorref(56, 189, 248)
+                        };
+                        let brush = CreateSolidBrush(border);
                         draw_thick_rect(back_dc, r, 2, brush);
                         let _ = DeleteObject(brush.into());
                     }
@@ -1032,22 +2101,47 @@ unsafe extern "system" fn overlay_wnd_proc(
 
 unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
     unsafe {
-        let (current_mode, hovered_slot) = SESSION.with(|cell| {
+        let (current_mode, hovered_slot, color_frozen) = SESSION.with(|cell| {
             cell.borrow()
                 .as_ref()
-                .map(|s| (s.mode, s.hovered_slot))
-                .unwrap_or((CaptureMode::Rectangle, None))
+                .map(|s| (s.mode, s.hovered_slot, s.color_frozen))
+                .unwrap_or((CaptureMode::Rectangle, None, true))
         });
 
-        let mut buf = vec![0u8; (PILL_WIDTH * PILL_HEIGHT * 4) as usize];
+        let compact = current_mode == CaptureMode::ColorPicker;
+        let freeze_locked = freeze_debounce_active();
+        let freeze_label = if color_frozen { "Unfreeze" } else { "Freeze" };
+        let labels: &[&str] = if compact {
+            &["Back", freeze_label, "Exit"]
+        } else {
+            &[
+                CaptureMode::Rectangle.label(),
+                CaptureMode::Freehand.label(),
+                CaptureMode::OneDisplay.label(),
+                CaptureMode::AllDisplays.label(),
+                CaptureMode::ColorPicker.label(),
+                CaptureMode::CopyText.label(),
+                "Cancel",
+            ]
+        };
+        let width = if compact {
+            COMPACT_PILL_WIDTH
+        } else {
+            PILL_WIDTH
+        };
+        let btn_count = labels.len() as i32;
+        let slot_w = width / btn_count;
+        let destructive = btn_count - 1;
+
+        let mut buf = vec![0u8; (width * PILL_HEIGHT * 4) as usize];
         draw_aa_rounded_rect(
             &mut buf,
-            PILL_WIDTH,
+            width,
             PILL_HEIGHT,
             RECT {
                 left: 0,
                 top: 0,
-                right: PILL_WIDTH,
+                right: width,
                 bottom: PILL_HEIGHT,
             },
             PILL_RADIUS,
@@ -1056,34 +2150,24 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
             1.5,
         );
 
-        let labels = [
-            CaptureMode::Rectangle.label(),
-            CaptureMode::Freehand.label(),
-            CaptureMode::OneDisplay.label(),
-            CaptureMode::AllDisplays.label(),
-            "Cancel",
-        ];
-        let slot_w = PILL_WIDTH / PILL_BTN_COUNT;
-
-        for i in 0..PILL_BTN_COUNT {
+        for i in 0..btn_count {
             let left = i * slot_w + 5;
             let right = (i + 1) * slot_w - 5;
             let top = 6;
             let bottom = PILL_HEIGHT - 6;
 
-            let is_active = match i {
-                0 => current_mode == CaptureMode::Rectangle,
-                1 => current_mode == CaptureMode::Freehand,
-                2 => current_mode == CaptureMode::OneDisplay,
-                3 => current_mode == CaptureMode::AllDisplays,
-                _ => false,
+            let is_active = if compact {
+                i == 1 && color_frozen && !freeze_locked
+            } else {
+                current_mode.slot() == i
             };
-            let is_hovered = hovered_slot == Some(i);
+            // No hover highlight on the freeze toggle while it is debounced.
+            let is_hovered = hovered_slot == Some(i) && !(compact && freeze_locked && i == 1);
 
             if is_active {
                 draw_aa_rounded_rect(
                     &mut buf,
-                    PILL_WIDTH,
+                    width,
                     PILL_HEIGHT,
                     RECT {
                         left,
@@ -1097,14 +2181,14 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
                     0.0,
                 );
             } else if is_hovered {
-                let col = if i == 4 {
+                let col = if i == destructive {
                     (127, 29, 44, 255)
                 } else {
                     (51, 59, 74, 255)
                 };
                 draw_aa_rounded_rect(
                     &mut buf,
-                    PILL_WIDTH,
+                    width,
                     PILL_HEIGHT,
                     RECT {
                         left,
@@ -1125,7 +2209,7 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: PILL_WIDTH,
+            biWidth: width,
             biHeight: -PILL_HEIGHT,
             biPlanes: 1,
             biBitCount: 32,
@@ -1139,13 +2223,15 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
                 core::ptr::copy_nonoverlapping(buf.as_ptr(), bits.cast::<u8>(), buf.len());
                 let old_bmp = SelectObject(mem_dc, bmp.into());
 
-                let divider_pen = CreatePen(PS_SOLID, 1, colorref(65, 75, 92));
-                let old_p = SelectObject(mem_dc, divider_pen.into());
-                let sep_x = 4 * slot_w;
-                let _ = MoveToEx(mem_dc, sep_x, 11, None);
-                let _ = LineTo(mem_dc, sep_x, PILL_HEIGHT - 11);
-                let _ = SelectObject(mem_dc, old_p);
-                let _ = DeleteObject(divider_pen.into());
+                if !compact {
+                    let divider_pen = CreatePen(PS_SOLID, 1, colorref(65, 75, 92));
+                    let old_p = SelectObject(mem_dc, divider_pen.into());
+                    let sep_x = (btn_count - 1) * slot_w;
+                    let _ = MoveToEx(mem_dc, sep_x, 11, None);
+                    let _ = LineTo(mem_dc, sep_x, PILL_HEIGHT - 11);
+                    let _ = SelectObject(mem_dc, old_p);
+                    let _ = DeleteObject(divider_pen.into());
+                }
 
                 let font = CreateFontW(
                     -14,
@@ -1188,12 +2274,10 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
                     let top = 6;
                     let bottom = PILL_HEIGHT - 6;
 
-                    let is_active = match idx {
-                        0 => current_mode == CaptureMode::Rectangle,
-                        1 => current_mode == CaptureMode::Freehand,
-                        2 => current_mode == CaptureMode::OneDisplay,
-                        3 => current_mode == CaptureMode::AllDisplays,
-                        _ => false,
+                    let is_active = if compact {
+                        idx == 1 && color_frozen && !freeze_locked
+                    } else {
+                        current_mode.slot() == idx
                     };
 
                     let chosen_font = if is_active { active_font } else { font };
@@ -1201,7 +2285,10 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
 
                     let text_color = if is_active {
                         colorref(255, 255, 255)
-                    } else if idx == 4 {
+                    } else if compact && freeze_locked && idx == 1 {
+                        // Greyed out while the toggle is debounced.
+                        colorref(127, 140, 154)
+                    } else if idx == destructive {
                         colorref(254, 205, 211)
                     } else {
                         colorref(241, 245, 249)
@@ -1217,15 +2304,15 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
                     let _ = SelectObject(mem_dc, old_f);
                 }
 
-                let mut read_back = vec![0u8; (PILL_WIDTH * PILL_HEIGHT * 4) as usize];
+                let mut read_back = vec![0u8; (width * PILL_HEIGHT * 4) as usize];
                 core::ptr::copy_nonoverlapping(
                     bits.cast::<u8>(),
                     read_back.as_mut_ptr(),
                     read_back.len(),
                 );
                 for py in 0..PILL_HEIGHT {
-                    for px in 0..PILL_WIDTH {
-                        let idx = ((py * PILL_WIDTH + px) * 4) as usize;
+                    for px in 0..width {
+                        let idx = ((py * width + px) * 4) as usize;
                         let a = buf[idx + 3] as f64 / 255.0;
                         read_back[idx] = (read_back[idx] as f64 * a).round() as u8;
                         read_back[idx + 1] = (read_back[idx + 1] as f64 * a).round() as u8;
@@ -1241,7 +2328,7 @@ unsafe fn render_and_present_pill(hwnd: HWND, x: i32, y: i32) {
                 let _ = DeleteDC(mem_dc);
                 let _ = ReleaseDC(None, screen_dc);
 
-                present_layered_bgra(hwnd, x, y, PILL_WIDTH, PILL_HEIGHT, &read_back);
+                present_layered_bgra(hwnd, x, y, width, PILL_HEIGHT, &read_back);
                 return;
             }
             let _ = DeleteObject(bmp.into());
@@ -1261,6 +2348,12 @@ unsafe extern "system" fn pill_wnd_proc(
     unsafe {
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_SETCURSOR => {
+                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                    let _ = SetCursor(Some(cursor));
+                }
+                LRESULT(1)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
             WM_LBUTTONDOWN => {
                 let x = (lparam.0 as i16) as i32;
@@ -1284,18 +2377,34 @@ unsafe extern "system" fn pill_wnd_proc(
                     return LRESULT(0);
                 }
 
-                let slot = slot_from_x(x);
-                if slot == 4 {
-                    commit_and_close(None);
+                let compact = SESSION.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| s.mode == CaptureMode::ColorPicker)
+                        .unwrap_or(false)
+                });
+
+                if compact {
+                    let slot = slot_from_x(x, COMPACT_PILL_WIDTH, COMPACT_PILL_BTN_COUNT);
+                    match slot {
+                        0 => exit_color_picker_to_frozen(),
+                        1 => toggle_color_freeze(),
+                        _ => commit_and_close(None),
+                    }
                     return LRESULT(0);
                 }
 
-                let selected_mode = match slot {
-                    0 => CaptureMode::Rectangle,
-                    1 => CaptureMode::Freehand,
-                    2 => CaptureMode::OneDisplay,
-                    _ => CaptureMode::AllDisplays,
-                };
+                let slot = slot_from_x(x, PILL_WIDTH, PILL_BTN_COUNT);
+                if slot == PILL_BTN_COUNT - 1 {
+                    commit_and_close(None);
+                    return LRESULT(0);
+                }
+                if slot == CaptureMode::ColorPicker.slot() {
+                    enter_color_picker(hwnd);
+                    return LRESULT(0);
+                }
+
+                let selected_mode = CaptureMode::from_slot(slot).unwrap_or(CaptureMode::Rectangle);
 
                 let mut overlay_to_redraw = HWND::default();
                 let mut win_rect = RECT::default();
@@ -1320,7 +2429,18 @@ unsafe extern "system" fn pill_wnd_proc(
             }
             WM_MOUSEMOVE => {
                 let x = (lparam.0 as i16) as i32;
-                let slot = slot_from_x(x);
+                let (compact, hint_hwnd) = SESSION.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| (s.mode == CaptureMode::ColorPicker, s.hint_hwnd))
+                        .unwrap_or((false, HWND::default()))
+                });
+                let slot = if compact {
+                    let _ = ShowWindow(hint_hwnd, SW_HIDE);
+                    slot_from_x(x, COMPACT_PILL_WIDTH, COMPACT_PILL_BTN_COUNT)
+                } else {
+                    slot_from_x(x, PILL_WIDTH, PILL_BTN_COUNT)
+                };
 
                 let (hover_changed, drag_offset) = SESSION.with(|cell| {
                     let mut borrow = cell.borrow_mut();
@@ -1355,6 +2475,39 @@ unsafe extern "system" fn pill_wnd_proc(
                         s.dragging_pill = false;
                     }
                 });
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                if wparam.0 == FREEZE_DEBOUNCE_TIMER_ID {
+                    // The cooldown elapsed: clear it and repaint the pill so
+                    // the Freeze/Unfreeze entry is interactive again.
+                    let remaining_ms = FREEZE_DEBOUNCE_UNTIL.with(|cell| {
+                        let mut remaining = 0u32;
+                        if let Some(until) = cell.get() {
+                            let now = Instant::now();
+                            if now >= until {
+                                cell.set(None);
+                            } else {
+                                remaining = (until - now).as_millis() as u32 + 1;
+                            }
+                        }
+                        remaining
+                    });
+                    if remaining_ms == 0 {
+                        let _ = KillTimer(Some(hwnd), FREEZE_DEBOUNCE_TIMER_ID);
+                        let mut r = RECT::default();
+                        let _ = GetWindowRect(hwnd, &mut r);
+                        render_and_present_pill(hwnd, r.left, r.top);
+                    } else {
+                        // WM_TIMER is an "at least" deadline: re-arm briefly.
+                        let _ = SetTimer(
+                            Some(hwnd),
+                            FREEZE_DEBOUNCE_TIMER_ID,
+                            remaining_ms,
+                            None,
+                        );
+                    }
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1393,6 +2546,7 @@ pub fn open_frozen_pill_session(instance: HMODULE) -> Result<()> {
     unsafe {
         let overlay_class: PCWSTR = w!("SnagitFrozenOverlayClass");
         let pill_class: PCWSTR = w!("SnagitFloatingPillClass");
+        let hint_class: PCWSTR = w!("SnagitColorHintClass");
 
         let overlay_wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
@@ -1413,6 +2567,16 @@ pub fn open_frozen_pill_session(instance: HMODULE) -> Result<()> {
             ..Default::default()
         };
         let _ = RegisterClassW(&pill_wc);
+
+        let hint_wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(hint_wnd_proc),
+            hInstance: instance.into(),
+            hCursor: LoadCursorW(None, IDC_HAND)?,
+            lpszClassName: hint_class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&hint_wc);
 
         let overlay_hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -1444,10 +2608,31 @@ pub fn open_frozen_pill_session(instance: HMODULE) -> Result<()> {
             None,
         )?;
 
+        let hint_hwnd = CreateWindowExW(
+            WS_EX_LAYERED
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_TRANSPARENT,
+            hint_class,
+            w!("Color Hint"),
+            WS_POPUP,
+            0,
+            0,
+            HINT_WIDTH,
+            HINT_HEIGHT,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+
         SESSION.with(|cell| {
             *cell.borrow_mut() = Some(SessionState {
                 overlay_hwnd,
                 pill_hwnd,
+                hint_hwnd,
+                mouse_hook: HHOOK::default(),
                 frozen,
                 mode: CaptureMode::Rectangle,
                 hovered_slot: None,
@@ -1458,6 +2643,7 @@ pub fn open_frozen_pill_session(instance: HMODULE) -> Result<()> {
                 hovered_display: None,
                 dragging_pill: false,
                 pill_drag_offset: POINT { x: 0, y: 0 },
+                color_frozen: false,
             });
         });
 

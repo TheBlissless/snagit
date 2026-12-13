@@ -10,12 +10,12 @@ use image::{ImageBuffer, Rgba, RgbaImage};
 use windows::{
     core::{BOOL, Error, Result, GUID},
     Win32::{
-        Foundation::{COLORREF, HANDLE, LPARAM, POINT, RECT},
+        Foundation::{COLORREF, GlobalFree, HANDLE, LPARAM, POINT, RECT},
         Graphics::Gdi::{
             BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC,
-            DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC,
-            SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
-            HMONITOR, MONITORINFOEXW, SRCCOPY,
+            DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, GetPixel,
+            ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+            HDC, HMONITOR, MONITORINFOEXW, SRCCOPY,
         },
         System::{
             Com::CoTaskMemFree,
@@ -177,6 +177,57 @@ pub fn copy_rgba_to_clipboard(img: &RgbaImage) -> Result<()> {
         let set_res = SetClipboardData(CF_DIB, Some(HANDLE(hmem.0)));
         let _ = CloseClipboard();
         set_res.map(|_| ())
+    }
+}
+
+pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
+    unsafe {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * size_of::<u16>();
+
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes)?;
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            return Err(Error::from_thread());
+        }
+        core::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), ptr.cast::<u8>(), bytes);
+        let _ = GlobalUnlock(hmem);
+
+        if OpenClipboard(None).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return Err(Error::from_thread());
+        }
+        if EmptyClipboard().is_err() {
+            let _ = CloseClipboard();
+            let _ = GlobalFree(Some(hmem));
+            return Err(Error::from_thread());
+        }
+
+        const CF_UNICODETEXT: u32 = 13;
+        let set_res = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0)));
+        let _ = CloseClipboard();
+        if set_res.is_err() {
+            let _ = GlobalFree(Some(hmem));
+        }
+        set_res.map(|_| ())
+    }
+}
+
+/// Reads the current desktop pixel color at screen coordinates `(x, y)`.
+pub fn screen_pixel_color(x: i32, y: i32) -> Option<(u8, u8, u8)> {
+    unsafe {
+        let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let value = GetPixel(dc, x, y);
+        let _ = ReleaseDC(None, dc);
+        let raw = value.0;
+        if raw == u32::MAX {
+            return None;
+        }
+        Some((raw as u8, (raw >> 8) as u8, (raw >> 16) as u8))
     }
 }
 

@@ -1,10 +1,11 @@
 #![windows_subsystem = "windows"]
 
 mod capture;
+mod ocr;
 mod session;
 mod systray;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::{
     core::{w, Error, Result, PCWSTR},
     Win32::{
@@ -25,7 +26,8 @@ use windows::{
 };
 
 use session::{
-    close_session, close_toast, commit_and_close, has_active_session, open_frozen_pill_session,
+    close_session, close_text_result, close_toast, handle_escape, has_active_session,
+    open_frozen_pill_session,
 };
 use systray::{
     add_tray_icon, apply_hotkey, load_hotkey_config, remove_tray_icon, show_tray_menu,
@@ -34,6 +36,7 @@ use systray::{
 
 thread_local! {
     static CURRENT_HOTKEY: RefCell<HotkeyConfig> = const { RefCell::new(HotkeyConfig { modifiers: 0, vk: 0 }) };
+    static ESCAPE_HELD: Cell<bool> = const { Cell::new(false) };
 }
 
 extern "system" fn wnd_proc(
@@ -75,6 +78,7 @@ extern "system" fn wnd_proc(
             }
             WM_DESTROY => {
                 close_session();
+                close_text_result();
                 close_toast();
                 remove_tray_icon(hwnd);
                 let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
@@ -129,10 +133,17 @@ fn main() -> Result<()> {
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).into() {
-            if (GetKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 && has_active_session() {
-                commit_and_close(None);
+            let escape_down = (GetKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0;
+            if escape_down && has_active_session() {
+                ESCAPE_HELD.with(|held| {
+                    if !held.get() {
+                        held.set(true);
+                        handle_escape();
+                    }
+                });
                 continue;
             }
+            ESCAPE_HELD.with(|held| held.set(false));
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
