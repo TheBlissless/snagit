@@ -158,6 +158,7 @@ struct SessionState {
     mouse_hook: HHOOK,
     frozen: FrozenCapture,
     mode: CaptureMode,
+    previous_mode: CaptureMode,   // <-- new: mode to return to after ColorPicker
     hovered_slot: Option<i32>,
     dragging_selection: bool,
     drag_start: POINT,
@@ -1282,6 +1283,7 @@ unsafe fn enter_color_picker(pill_hwnd: HWND) {
             let mut borrow = cell.borrow_mut();
             if let Some(s) = borrow.as_mut() {
                 s.mouse_hook = hook;
+                s.previous_mode = s.mode;          // <-- remember where we came from
                 s.mode = CaptureMode::ColorPicker;
                 s.color_frozen = true;
                 s.hovered_slot = None;
@@ -1536,7 +1538,14 @@ pub fn exit_color_picker_to_frozen() {
             let mut borrow = cell.borrow_mut();
             if let Some(s) = borrow.as_mut() {
                 s.mouse_hook = HHOOK::default();
-                s.mode = CaptureMode::Rectangle;
+                // Restore whichever mode the user was in before opening the picker.
+                let restored = if s.previous_mode == CaptureMode::ColorPicker {
+                    CaptureMode::Rectangle   // safety: never allow re-entering ColorPicker
+                } else {
+                    s.previous_mode
+                };
+                s.mode = restored;
+                s.previous_mode = CaptureMode::Rectangle;   // reset for next session
                 s.color_frozen = false;
                 s.hovered_slot = None;
                 s.dragging_selection = false;
@@ -2798,6 +2807,7 @@ pub fn open_frozen_pill_session(instance: HMODULE) -> Result<()> {
                 mouse_hook: HHOOK::default(),
                 frozen,
                 mode: CaptureMode::Rectangle,
+                previous_mode: CaptureMode::Rectangle,   // <-- init
                 hovered_slot: None,
                 dragging_selection: false,
                 drag_start: POINT { x: 0, y: 0 },
