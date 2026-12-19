@@ -2,7 +2,7 @@
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D6)](https://github.com/TheBlissless/snagit)
 [![Language](https://img.shields.io/badge/language-Rust-dea584)](https://github.com/TheBlissless/snagit)
-[![Version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/TheBlissless/snagit)
+[![Version](https://img.shields.io/badge/version-0.2.1-blue)](https://github.com/TheBlissless/snagit)
 
 A lightweight, single-executable screen capture tool for Windows, written in Rust on top of raw Win32/GDI — no GUI framework, no Electron, no runtime dependencies.
 

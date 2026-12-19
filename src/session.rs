@@ -66,19 +66,11 @@ const PILL_BTN_COUNT: i32 = 7;
 const COMPACT_PILL_WIDTH: i32 = 330;
 const COMPACT_PILL_BTN_COUNT: i32 = 3;
 
-/// Drawn size of the pill button icons (32x32 sources are downscaled to this).
-const PILL_ICON_SIZE: i32 = 28;
-const PILL_ICON_SIZE_LARGE: i32 = 32;
+/// Drawn size of the pill button icons (source assets are 32x32).
+const PILL_ICON_SIZE: i32 = 32;
 
-/// Slots that draw bigger than the default (Freehand, OneDisplay, CopyText/OCR).
-const LARGE_ICON_SLOTS: [i32; 3] = [1, 2, 5];
-
-fn pill_icon_size_for_slot(slot: i32) -> i32 {
-    if LARGE_ICON_SLOTS.contains(&slot) {
-        PILL_ICON_SIZE_LARGE
-    } else {
-        PILL_ICON_SIZE
-    }
+fn pill_icon_size_for_slot(_slot: i32) -> i32 {
+    PILL_ICON_SIZE
 }
 
 /// Per-slot glyph names in `assets\`, one per full-pill button in order.
@@ -1082,6 +1074,44 @@ unsafe fn draw_thick_rect(hdc: HDC, r: RECT, thickness: i32, brush: HBRUSH) {
     }
 }
 
+unsafe fn draw_dashed_rect(hdc: HDC, r: RECT, thickness: i32, brush: HBRUSH) {
+    unsafe {
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        let t = thickness
+            .max(1)
+            .min((r.right - r.left) / 2)
+            .min((r.bottom - r.top) / 2);
+        let dash: i32 = 8;
+        let gap: i32 = 5;
+        let step = (dash + gap).max(1);
+
+        // Top and bottom edges
+        let mut x = r.left;
+        while x < r.right {
+            let x2 = (x + dash).min(r.right);
+            let top = RECT { left: x, top: r.top, right: x2, bottom: r.top + t };
+            let bottom = RECT { left: x, top: r.bottom - t, right: x2, bottom: r.bottom };
+            let _ = FillRect(hdc, &top, brush);
+            let _ = FillRect(hdc, &bottom, brush);
+            x += step;
+        }
+
+        // Left and right edges (avoid overdrawing corners by starting after corner thickness)
+        let mut y = r.top + t;
+        let y_end = r.bottom - t;
+        while y < y_end {
+            let y2 = (y + dash).min(y_end);
+            let left = RECT { left: r.left, top: y, right: r.left + t, bottom: y2 };
+            let right = RECT { left: r.right - t, top: y, right: r.right, bottom: y2 };
+            let _ = FillRect(hdc, &left, brush);
+            let _ = FillRect(hdc, &right, brush);
+            y += step;
+        }
+    }
+}
+
 unsafe extern "system" fn hint_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1482,10 +1512,10 @@ pub fn toggle_color_freeze() {
     }
 }
 
-/// Leaves the live color picker, takes a fresh screenshot and returns to the
-/// frozen selection overlay.
+/// Leaves the live color picker and returns to the previous frozen selection
+/// mode without recapturing the screen.
 pub fn exit_color_picker_to_frozen() {
-    let (pill_hwnd, overlay_hwnd, hint_hwnd, mouse_hook, vx, vy) =
+    let (pill_hwnd, overlay_hwnd, hint_hwnd, mouse_hook) =
         SESSION.with(|cell| {
             let borrow = cell.borrow();
             match borrow.as_ref() {
@@ -1494,16 +1524,12 @@ pub fn exit_color_picker_to_frozen() {
                     s.overlay_hwnd,
                     s.hint_hwnd,
                     s.mouse_hook,
-                    s.frozen.vx,
-                    s.frozen.vy,
                 ),
                 _ => (
                     HWND::default(),
                     HWND::default(),
                     HWND::default(),
                     HHOOK::default(),
-                    0,
-                    0,
                 ),
             }
         });
@@ -1512,10 +1538,7 @@ pub fn exit_color_picker_to_frozen() {
         return;
     }
 
-    // Do not bake the color toast into the freshly captured frame.
     close_toast();
-    // Drop any pending freeze-toggle cooldown; the pill timer is killed
-    // together with the mode switch below.
     FREEZE_DEBOUNCE_UNTIL.with(|cell| cell.set(None));
 
     unsafe {
@@ -1528,24 +1551,18 @@ pub fn exit_color_picker_to_frozen() {
         let mut pill_rect = RECT::default();
         let _ = GetWindowRect(pill_hwnd, &mut pill_rect);
 
-        // Hide our own windows while capturing so the new frozen frame shows
-        // the real desktop underneath.
-        let _ = ShowWindow(pill_hwnd, SW_HIDE);
-        let _ = ShowWindow(overlay_hwnd, SW_HIDE);
-        let new_frozen = capture_frozen_displays().ok();
-
         SESSION.with(|cell| {
             let mut borrow = cell.borrow_mut();
             if let Some(s) = borrow.as_mut() {
                 s.mouse_hook = HHOOK::default();
                 // Restore whichever mode the user was in before opening the picker.
                 let restored = if s.previous_mode == CaptureMode::ColorPicker {
-                    CaptureMode::Rectangle   // safety: never allow re-entering ColorPicker
+                    CaptureMode::Rectangle // safety: never allow re-entering ColorPicker
                 } else {
                     s.previous_mode
                 };
                 s.mode = restored;
-                s.previous_mode = CaptureMode::Rectangle;   // reset for next session
+                s.previous_mode = CaptureMode::Rectangle; // reset for next session
                 s.color_frozen = false;
                 s.hovered_slot = None;
                 s.dragging_selection = false;
@@ -1553,27 +1570,13 @@ pub fn exit_color_picker_to_frozen() {
                 s.drag_start = POINT::default();
                 s.drag_current = POINT::default();
                 s.hovered_display = None;
-                if let Some(new_frozen) = new_frozen {
-                    s.frozen.destroy_bitmaps();
-                    s.frozen = new_frozen;
-                }
             }
         });
 
-        let (left, top, width, height) = SESSION.with(|cell| {
-            let borrow = cell.borrow();
-            match borrow.as_ref() {
-                Some(s) => (
-                    s.frozen.vx,
-                    s.frozen.vy,
-                    s.frozen.vw,
-                    s.frozen.vh,
-                ),
-                None => (vx, vy, 0, 0),
-            }
-        });
+        // Restore the frozen overlay view (it may have been hidden while unfrozen).
+        let _ = ShowWindow(overlay_hwnd, SW_SHOW);
+        let _ = InvalidateRect(Some(overlay_hwnd), None, false);
 
-        let _ = ShowWindow(pill_hwnd, SW_SHOW);
         let restored_left = pill_rect.left - (PILL_WIDTH - COMPACT_PILL_WIDTH) / 2;
         let _ = SetWindowPos(
             pill_hwnd,
@@ -1584,23 +1587,24 @@ pub fn exit_color_picker_to_frozen() {
             PILL_HEIGHT,
             SWP_NOACTIVATE,
         );
-        let _ = SetWindowPos(
-            overlay_hwnd,
-            Some(HWND_TOPMOST),
-            left,
-            top,
-            width,
-            height,
-            SWP_NOACTIVATE,
-        );
-        let _ = ShowWindow(overlay_hwnd, SW_SHOW);
-        let _ = InvalidateRect(Some(overlay_hwnd), None, false);
+        let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
         render_and_present_pill(pill_hwnd, restored_left, pill_rect.top);
+        let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetForegroundWindow(overlay_hwnd);
         raise_pill_above_overlay();
+        let _ = SetWindowPos(
+            pill_hwnd,
+            Some(HWND_TOPMOST),
+            restored_left,
+            pill_rect.top,
+            PILL_WIDTH,
+            PILL_HEIGHT,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
         if let Ok(cursor) = LoadCursorW(None, IDC_ARROW) {
             let _ = SetCursor(Some(cursor));
         }
-        let _ = SetForegroundWindow(overlay_hwnd);
     }
 }
 
@@ -2142,7 +2146,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             colorref(56, 189, 248)
                         };
                         let brush = CreateSolidBrush(border);
-                        draw_thick_rect(back_dc, r, 2, brush);
+                        draw_dashed_rect(back_dc, r, 2, brush);
                         let _ = DeleteObject(brush.into());
                     }
 
