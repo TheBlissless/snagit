@@ -409,26 +409,175 @@ pub fn capture_frozen_displays() -> Result<FrozenCapture> {
     }
 }
 
-fn point_in_polygon(px: f32, py: f32, poly: &[POINT]) -> bool {
-    if poly.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = poly.len() - 1;
-    for i in 0..poly.len() {
-        let xi = poly[i].x as f32;
-        let yi = poly[i].y as f32;
-        let xj = poly[j].x as f32;
-        let yj = poly[j].y as f32;
+#[derive(Clone, Copy, Debug)]
+struct PtF {
+    x: f32,
+    y: f32,
+}
 
-        let intersects = ((yi > py) != (yj > py))
-            && (px < (xj - xi) * (py - yi) / ((yj - yi).abs().max(1e-5)) + xi);
-        if intersects {
-            inside = !inside;
-        }
-        j = i;
+// (kept out: old per-pixel point-in-polygon test was too slow for debug)
+
+fn chaikin_closed(points: &[PtF], iterations: usize) -> Vec<PtF> {
+    if points.len() < 3 {
+        return points.to_vec();
     }
-    inside
+    let mut pts = points.to_vec();
+    for _ in 0..iterations {
+        if pts.len() < 3 {
+            break;
+        }
+        let mut out = Vec::with_capacity(pts.len() * 2);
+        let n = pts.len();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            let q = PtF {
+                x: a.x * 0.75 + b.x * 0.25,
+                y: a.y * 0.75 + b.y * 0.25,
+            };
+            let r = PtF {
+                x: a.x * 0.25 + b.x * 0.75,
+                y: a.y * 0.25 + b.y * 0.75,
+            };
+            out.push(q);
+            out.push(r);
+        }
+        pts = out;
+    }
+    pts
+}
+
+fn simplify_freehand_points(points: &[PtF], min_dist_sq: f32) -> Vec<PtF> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<PtF> = Vec::with_capacity(points.len());
+    out.push(points[0]);
+    for &p in &points[1..] {
+        let last = *out.last().unwrap();
+        let dx = p.x - last.x;
+        let dy = p.y - last.y;
+        if dx * dx + dy * dy >= min_dist_sq {
+            out.push(p);
+        }
+    }
+    // Keep the final point if it's meaningfully different.
+    if let (Some(&last_kept), Some(&last_src)) = (out.last(), points.last()) {
+        let dx = last_src.x - last_kept.x;
+        let dy = last_src.y - last_kept.y;
+        if (dx * dx + dy * dy) > 0.01 && (dx != 0.0 || dy != 0.0) {
+            out.push(last_src);
+        }
+    }
+    out
+}
+
+fn smooth_freehand_poly(poly: &[POINT]) -> Vec<PtF> {
+    if poly.len() < 3 {
+        return poly
+            .iter()
+            .map(|p| PtF {
+                x: p.x as f32,
+                y: p.y as f32,
+            })
+            .collect();
+    }
+
+    let mut pts: Vec<PtF> = Vec::with_capacity(poly.len());
+    for p in poly {
+        let pf = PtF {
+            x: p.x as f32,
+            y: p.y as f32,
+        };
+        if pts.last().is_none_or(|last: &PtF| {
+            (last.x - pf.x).abs() > 0.01 || (last.y - pf.y).abs() > 0.01
+        }) {
+            pts.push(pf);
+        }
+    }
+    if pts.len() > 2 {
+        let first = pts[0];
+        let last = *pts.last().unwrap();
+        if (first.x - last.x).abs() < 0.01 && (first.y - last.y).abs() < 0.01 {
+            pts.pop();
+        }
+    }
+    if pts.len() < 3 {
+        return pts;
+    }
+
+    // Drop dense jitter from high-frequency mouse events but keep shape.
+    let simplified = simplify_freehand_points(&pts, 4.0); // 2px min distance
+
+    // Two passes round corners to remove polygon spikes while keeping shape.
+    chaikin_closed(&simplified, 2)
+}
+
+fn build_alpha_mask(poly: &[PtF], min_x: i32, min_y: i32, w: u32, h: u32) -> Vec<u8> {
+    const SAMPLES: i32 = 2; // 2x2 supersampling (fast + smooth enough)
+    let mut cov = vec![0u8; (w as usize) * (h as usize)];
+    let mut xs: Vec<f32> = Vec::with_capacity(poly.len());
+
+    let mut sy = 0i32;
+    while sy < (h as i32) * SAMPLES {
+        let py = min_y as f32 + (sy as f32 + 0.5) / (SAMPLES as f32);
+        xs.clear();
+
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let a = poly[j];
+            let b = poly[i];
+            let ay = a.y;
+            let by = b.y;
+            if (ay <= py && by > py) || (by <= py && ay > py) {
+                let dy = by - ay;
+                if dy.abs() > 1e-6 {
+                    let t = (py - ay) / dy;
+                    xs.push(a.x + t * (b.x - a.x));
+                }
+            }
+            j = i;
+        }
+
+        if xs.len() >= 2 {
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let row = (sy / SAMPLES) as usize;
+            let mut k = 0usize;
+            while k + 1 < xs.len() {
+                let left = xs[k];
+                let right = xs[k + 1];
+                k += 2;
+                if right <= left {
+                    continue;
+                }
+                let x0f = (left - min_x as f32) * (SAMPLES as f32) - 0.5;
+                let x1f = (right - min_x as f32) * (SAMPLES as f32) - 0.5;
+                let mut sx = x0f.ceil() as i32;
+                let sx_end = x1f.floor() as i32;
+                if sx < 0 {
+                    sx = 0;
+                }
+                let max_sx = (w as i32) * SAMPLES - 1;
+                let sx_end = sx_end.min(max_sx);
+                while sx <= sx_end {
+                    let px = (sx / SAMPLES) as usize;
+                    let idx = row * (w as usize) + px;
+                    if cov[idx] < (SAMPLES * SAMPLES) as u8 {
+                        cov[idx] += 1;
+                    }
+                    sx += 1;
+                }
+            }
+        }
+
+        sy += 1;
+    }
+
+    for a in &mut cov {
+        // 0..4 -> 0..255
+        *a = ((*a as u16) * 255 / ((SAMPLES * SAMPLES) as u16)) as u8;
+    }
+    cov
 }
 
 pub fn crop_rect_image(src: &RgbaImage, r: RECT, vw: i32, vh: i32) -> Option<RgbaImage> {
@@ -457,28 +606,59 @@ pub fn crop_freehand_image(src: &RgbaImage, poly: &[POINT], vw: i32, vh: i32) ->
     if poly.len() < 3 {
         return None;
     }
-    let min_x = poly.iter().map(|p| p.x).min()?.clamp(0, vw);
-    let max_x = poly.iter().map(|p| p.x).max()?.clamp(0, vw);
-    let min_y = poly.iter().map(|p| p.y).min()?.clamp(0, vh);
-    let max_y = poly.iter().map(|p| p.y).max()?.clamp(0, vh);
 
-    let w = (max_x - min_x) as u32;
-    let h = (max_y - min_y) as u32;
+    let smooth = smooth_freehand_poly(poly);
+    if smooth.len() < 3 {
+        return None;
+    }
+
+    let src_w = src.width() as i32;
+    let src_h = src.height() as i32;
+    let max_w = vw.min(src_w);
+    let max_h = vh.min(src_h);
+
+    let min_x = smooth.iter().map(|p| p.x.floor() as i32).min()?.clamp(0, max_w);
+    let max_x = smooth.iter().map(|p| p.x.ceil() as i32).max()?.clamp(0, max_w);
+    let min_y = smooth.iter().map(|p| p.y.floor() as i32).min()?.clamp(0, max_h);
+    let max_y = smooth.iter().map(|p| p.y.ceil() as i32).max()?.clamp(0, max_h);
+
+    let w = (max_x - min_x).max(0) as u32;
+    let h = (max_y - min_y).max(0) as u32;
     if w == 0 || h == 0 {
         return None;
     }
 
-    let mut out = RgbaImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let gx = min_x + x as i32;
-            let gy = min_y + y as i32;
-            if point_in_polygon(gx as f32 + 0.5, gy as f32 + 0.5, poly) {
-                out.put_pixel(x, y, *src.get_pixel(gx as u32, gy as u32));
-            } else {
-                out.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+    // Build a smooth alpha mask (scanline + 2x2 supersampling), then copy pixels once.
+    let mask = build_alpha_mask(&smooth, min_x, min_y, w, h);
+    let src_raw = src.as_raw();
+    let src_stride = (src.width() as usize) * 4;
+    let mut out_raw = vec![0u8; (w as usize) * (h as usize) * 4];
+
+    let mut i: usize = 0;
+    for y in 0..(h as usize) {
+        let gy = (min_y as usize) + y;
+        if gy >= src.height() as usize {
+            i += w as usize;
+            continue;
+        }
+        for x in 0..(w as usize) {
+            let a = mask[i];
+            i += 1;
+            if a == 0 {
+                continue;
             }
+            let gx = (min_x as usize) + x;
+            if gx >= src.width() as usize {
+                continue;
+            }
+            let si = gy * src_stride + gx * 4;
+            let di = (y * (w as usize) + x) * 4;
+            out_raw[di] = src_raw[si];
+            out_raw[di + 1] = src_raw[si + 1];
+            out_raw[di + 2] = src_raw[si + 2];
+            out_raw[di + 3] = ((src_raw[si + 3] as u16 * a as u16 + 127) / 255) as u8;
         }
     }
-    Some(out)
+
+    RgbaImage::from_raw(w, h, out_raw)
 }

@@ -11,13 +11,14 @@ use windows::{
         Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
             BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
-            CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect,
-            GetDC, GetStockObject, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx,
-            Polyline, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW,
-            UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
-            DEFAULT_QUALITY, DIB_RGB_COLORS, FF_DONTCARE, FW_MEDIUM, FW_SEMIBOLD, HBRUSH, HDC,
-            OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+            CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, ExtCreatePen,
+            FillRect, GetDC, GetStockObject, GetTextExtentPoint32W, InvalidateRect, LineTo,
+            LOGBRUSH, MoveToEx, Polyline, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
+            SetTextColor, TextOutW, UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, BS_SOLID, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+            DEFAULT_GUI_FONT, DEFAULT_QUALITY, DIB_RGB_COLORS, FF_DONTCARE, FW_MEDIUM, FW_SEMIBOLD,
+            HBRUSH, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PEN_STYLE, PS_ENDCAP_ROUND, PS_GEOMETRIC,
+            PS_JOIN_ROUND, PS_SOLID, SRCCOPY, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -1956,10 +1957,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 if let Some(last) = s.freehand_points.last() {
                                     let dx = x - last.x;
                                     let dy = y - last.y;
-                                    if dx * dx + dy * dy >= 16 {
+                                    if dx != 0 || dy != 0 {
                                         s.freehand_points.push(pt);
                                         return true;
                                     }
+                                } else {
+                                    s.freehand_points.push(pt);
+                                    return true;
                                 }
                             }
                             _ => {}
@@ -2021,7 +2025,12 @@ unsafe extern "system" fn overlay_wnd_proc(
                             )
                         }
                         CaptureMode::Freehand => {
-                            s.freehand_points.push(pt);
+                            if s.freehand_points
+                                .last()
+                                .is_none_or(|last| last.x != pt.x || last.y != pt.y)
+                            {
+                                s.freehand_points.push(pt);
+                            }
                             let poly = s.freehand_points.clone();
                             (
                                 s.mode,
@@ -2151,7 +2160,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                     }
 
                     if s.mode == CaptureMode::Freehand && s.freehand_points.len() >= 2 {
-                        let pen = CreatePen(PS_SOLID, 3, colorref(56, 189, 248));
+                        let brush = LOGBRUSH {
+                            lbStyle: BS_SOLID,
+                            lbColor: colorref(56, 189, 248),
+                            lbHatch: 0,
+                        };
+                        let style = PEN_STYLE(PS_GEOMETRIC.0 | PS_JOIN_ROUND.0 | PS_ENDCAP_ROUND.0);
+                        let pen = ExtCreatePen(style, 3, &brush, None);
                         let old_pen = SelectObject(back_dc, pen.into());
                         let _ = Polyline(back_dc, &s.freehand_points);
                         let _ = SelectObject(back_dc, old_pen);

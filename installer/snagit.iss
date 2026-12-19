@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E7B4D9C-3F21-4A6B-9C1E-5D2F8A0B4E11}
 AppName=snagit
-AppVersion=0.2.1
+AppVersion=0.2.2
 DefaultDirName={autopf}\snagit
 DefaultGroupName=snagit
 DisableProgramGroupPage=yes
